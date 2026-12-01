@@ -16,15 +16,16 @@ fi
 # command is recorded, so `history -a` writes only commands typed here.
 if [[ $- == *i* && -n "${DEVC_HISTORY_SEED:-}" && -r "${DEVC_HISTORY_SEED}" ]]; then
   #######################################
-  # Read the host history seed once, then remove this hook.
+  # Read the host history seed at the first prompt; later prompts do
+  # nothing. The hook stays in PROMPT_COMMAND, however rc files joined
+  # their commands to it.
   # Globals:
-  #   PROMPT_COMMAND
   #   DEVC_HISTORY_SEED
+  #   __devc_history_seeded
   #######################################
   function __devc_history_seed() {
-    PROMPT_COMMAND="${PROMPT_COMMAND#__devc_history_seed}"
-    PROMPT_COMMAND="${PROMPT_COMMAND#$'\n'}"
-    unset -f __devc_history_seed
+    [[ -z "${__devc_history_seeded:-}" ]] || return 0
+    __devc_history_seeded=1
     history -r "${DEVC_HISTORY_SEED}"
   }
   PROMPT_COMMAND="__devc_history_seed${PROMPT_COMMAND:+$'\n'${PROMPT_COMMAND}}"
