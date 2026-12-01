@@ -12,14 +12,32 @@ import (
 
 func TestCompletion(t *testing.T) {
 	var buf bytes.Buffer
+	if err := completion(&buf, []string{"zsh"}); err == nil {
+		t.Error("zsh: want an error")
+	}
 	if err := completion(&buf, nil); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(buf.String(), `compgen -W "`+strings.Join(commands, " ")+` --no-history --no-sysbox --help --version"`) {
-		t.Errorf("completion lacks the commands:\n%s", buf.String())
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not installed")
 	}
-	if err := completion(&buf, []string{"zsh"}); err == nil {
-		t.Error("zsh: want an error")
+	words := append(append([]string{}, commands...), "--no-history", "--no-sysbox", "--help", "--version")
+	tests := []struct {
+		cur  string
+		want []string
+	}{
+		{"", words},
+		{"--no", []string{"--no-history", "--no-sysbox"}},
+	}
+	for _, tt := range tests {
+		script := buf.String() + "COMP_WORDS=(devc '" + tt.cur + "')\nCOMP_CWORD=1\n_devc_complete\nprintf '%s\\n' \"${COMPREPLY[@]}\"\n"
+		out, err := exec.Command("bash", "-c", script).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := strings.Join(tt.want, "\n") + "\n"; string(out) != want {
+			t.Errorf("completions of %q: got %q, want %q", tt.cur, out, want)
+		}
 	}
 }
 

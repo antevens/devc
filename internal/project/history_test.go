@@ -78,11 +78,24 @@ func TestAppendHistory(t *testing.T) {
 
 // TestProfileHistorySeed runs the installed profile script in an interactive
 // bash with rc settings like Ubuntu's, and checks that the seed is readable
-// in the shell and that only the typed commands reach the history file.
+// in the shell, that only the typed commands reach the history file, and
+// that the prompts run without errors, whether the rc file joins its
+// PROMPT_COMMAND with a newline or a semicolon.
 func TestProfileHistorySeed(t *testing.T) {
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("bash not installed")
 	}
+	for name, add := range map[string]string{
+		"newline":   `PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}history -a"`,
+		"semicolon": `PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND; }history -a"`,
+	} {
+		t.Run(name, func(t *testing.T) { profileHistorySeed(t, add) })
+	}
+}
+
+// profileHistorySeed runs the profile script with an rc file that adds
+// history -a to PROMPT_COMMAND with add.
+func profileHistorySeed(t *testing.T, add string) {
 	dir := t.TempDir()
 	seed := filepath.Join(dir, "seed")
 	session := filepath.Join(dir, "session")
@@ -94,8 +107,7 @@ func TestProfileHistorySeed(t *testing.T) {
 	if err := os.WriteFile(profile, assets.Profile, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	rcText := ". " + profile + "\nHISTSIZE=1000\nHISTFILESIZE=2000\n" +
-		`PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}history -a"` + "\n"
+	rcText := ". " + profile + "\nHISTSIZE=1000\nHISTFILESIZE=2000\n" + add + "\n"
 	if err := os.WriteFile(rc, []byte(rcText), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -103,9 +115,14 @@ func TestProfileHistorySeed(t *testing.T) {
 	cmd := exec.Command("bash", "--rcfile", rc, "-i")
 	cmd.Env = append(os.Environ(), "HISTFILE="+session, "DEVC_HISTORY_SEED="+seed, "HOME="+dir)
 	cmd.Stdin = strings.NewReader("echo typed\nhistory\nexit\n")
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if s := stderr.String(); strings.Contains(s, "syntax error") || strings.Contains(s, "command not found") {
+		t.Errorf("prompt errors:\n%s", s)
 	}
 	if !strings.Contains(string(out), "host-two") {
 		t.Errorf("seed not in the shell's history:\n%s", out)
