@@ -4,7 +4,6 @@ import (
 	_ "embed"
 	"fmt"
 	"io"
-	"strings"
 	"text/template"
 )
 
@@ -23,5 +22,5 @@ func completion(w io.Writer, args []string) error {
 	if shell != "bash" {
 		return fmt.Errorf("unsupported shell: %s", shell)
 	}
-	return completionScript.Execute(w, strings.Join(commands, " "))
+	return completionScript.Execute(w, commands)
 }

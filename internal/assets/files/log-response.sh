@@ -21,4 +21,5 @@ if [[ -z "${response}" ]]; then
 fi
 [[ -n "${cwd}" && -n "${response}" ]] || exit 0
 
-printf '=== %s ===\n%s\n\n' "$(date -Iseconds)" "${response}" >>"${cwd}/.claude.log"
+printf '=== %s ===\n%s\n\n' "$(date -Iseconds)" "${response}" \
+  >>"${cwd}/.claude.log"

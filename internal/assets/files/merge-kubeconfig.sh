@@ -28,12 +28,14 @@ function main() {
   fi
 
   if [[ -e "${config}" ]]; then
-    current="$(kubectl --kubeconfig "${config}" config current-context 2>/dev/null)" || current=""
+    current="$(kubectl --kubeconfig "${config}" config current-context \
+      2>/dev/null)" || current=""
   fi
   merged="$(mktemp "${HOME}/.kube/config.XXXXXX")"
   # The fragment is listed first so that its entries replace stale ones with
   # the same names from an earlier merge.
-  if ! KUBECONFIG="${fragment}:${config}" kubectl config view --flatten >"${merged}"; then
+  if ! KUBECONFIG="${fragment}:${config}" kubectl config view --flatten \
+    >"${merged}"; then
     rm -f "${merged}"
     return 1
   fi
