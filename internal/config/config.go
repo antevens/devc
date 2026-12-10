@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 
 	"github.com/antevens/devc/internal/xdg"
@@ -20,13 +21,29 @@ type Settings struct {
 	GitHub        []GitHub `json:"github"`
 }
 
-// GitLab holds the credential used on the host to create project access
-// tokens on a GitLab instance.
+// GitLab holds the credential used on the host to create fine-grained
+// personal access tokens on a GitLab instance, and the projects they may
+// cover.
 type GitLab struct {
 	Host string `json:"host"`
-	// TokenCommand prints a token with the api scope and at least the
-	// Maintainer role on the projects, e.g. "pass show gitlab/devc".
+	// TokenCommand prints a token with the api scope, e.g.
+	// "pass show gitlab/devc".
 	TokenCommand string `json:"token_command"`
+	// Projects lists path.Match patterns of the project paths a workspace's
+	// token may cover. When set, the workspace's project must match one, and
+	// the projects of its submodules that match are covered too. When unset,
+	// tokens cover the workspace's project only.
+	Projects []string `json:"projects,omitempty"`
+}
+
+// Allows reports whether a pattern in Projects matches the project path.
+func (g GitLab) Allows(project string) bool {
+	for _, pattern := range g.Projects {
+		if ok, _ := path.Match(pattern, project); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // GitHub holds the GitHub App used on the host to create installation
@@ -37,17 +54,27 @@ type GitHub struct {
 	PrivateKeyFile string `json:"private_key_file"`
 }
 
+// Path returns the path of the devc settings file.
+func Path(home string) string {
+	return filepath.Join(xdg.ConfigDir(home), "config.json")
+}
+
 // Load reads the devc settings, which are optional.
 func Load(home string) (Settings, error) {
-	var s Settings
-	path := filepath.Join(xdg.ConfigDir(home), "config.json")
+	path := Path(home)
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		return s, nil
+		return Settings{}, nil
 	}
 	if err != nil {
-		return s, err
+		return Settings{}, err
 	}
+	return parse(path, data)
+}
+
+// parse decodes the settings read from path.
+func parse(path string, data []byte) (Settings, error) {
+	var s Settings
 	if err := json.Unmarshal(data, &s); err != nil {
 		return s, fmt.Errorf("parse %s: %w", path, err)
 	}

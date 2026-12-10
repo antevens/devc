@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"runtime/debug"
@@ -36,8 +37,13 @@ Commands:
   rm [-y] [name|id...]
               Remove the given devcontainers, or the workspace's after
               confirmation (-y skips it), and revoke their repository tokens.
-              Docker Compose projects are removed with their networks
+              Docker Compose projects are removed with their networks, and
+              workspaces left without a devcontainer with their Claude
+              session volume
   init        Copy the shared config into .devcontainer/ for per-repo customisation
+  credential gitlab|github [options]
+              Add the credential devc creates repository tokens with for a
+              host of the workspace's git remotes, see devc help credential
   ls          List all devcontainers
   completion  Print the bash completion script, load with:
               source <(devc completion bash)
@@ -62,13 +68,17 @@ copied into the container. Your bash history is readable in the container's
 shells and the commands typed there are appended to it, without the
 container having access to the history file. When claude is started by devc
 your Claude settings and instructions take precedence over the project's.
+Claude sessions, with their checkpoints, plans and memory, are kept in a
+Docker volume for each workspace, so they can be resumed after update and
+rebuild.
 
 GitHub and GitLab repositories get gh or glab installed and, when configured
-in ~/.config/devc/config.json, a token limited to the repository.
+in ~/.config/devc/config.json, a token limited to the workspace's
+repositories, see devc help credential.
 `
 
 // commands lists the devc commands.
-var commands = []string{"up", "start", "shell", "claude", "remote", "update", "rebuild", "stop", "down", "rm", "init", "ls", "completion", "help"}
+var commands = []string{"up", "start", "shell", "claude", "remote", "update", "rebuild", "stop", "down", "rm", "init", "credential", "ls", "completion", "help"}
 
 func main() {
 	// devc runs as the devcontainer CLI's docker to replace bind mounts of
@@ -103,8 +113,7 @@ options:
 
 	switch command {
 	case "", "-h", "--help", "help":
-		fmt.Print(usage)
-		return 0
+		return report(help(os.Stdout, args))
 	case "-V", "--version":
 		fmt.Printf("devc %s\n", versionString())
 		return 0
@@ -114,6 +123,8 @@ options:
 		return report(project.List(ctx))
 	case "rm":
 		return report(remove(ctx, args, os.Stdin))
+	case "credential":
+		return report(credential(ctx, args, os.Stdout))
 	}
 
 	p, err := newProject()
@@ -171,6 +182,21 @@ options:
 	}
 }
 
+// help writes the usage or, for a command in args, the command's help.
+func help(w io.Writer, args []string) error {
+	text := usage
+	if len(args) > 0 {
+		switch args[0] {
+		case "credential":
+			text = credentialUsage
+		default:
+			return fmt.Errorf("help: no help for %s, see devc help", args[0])
+		}
+	}
+	_, err := fmt.Fprint(w, text)
+	return err
+}
+
 // newProject returns the project of the current directory.
 func newProject() (*project.Project, error) {
 	home, err := os.UserHomeDir()
@@ -203,14 +229,14 @@ func versionString() string {
 	return "dev"
 }
 
-// report prints err to stderr and returns its exit code. Failed child
-// processes keep their exit code without a message.
+// report prints err to stderr and returns its exit code. A failed child
+// process returned as is, such as the session's command, keeps its exit
+// code without a message; wrapped in an error giving context it is printed.
 func report(err error) int {
 	if err == nil {
 		return 0
 	}
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) && exitErr.ExitCode() > 0 {
+	if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() > 0 {
 		return exitErr.ExitCode()
 	}
 	if errors.Is(err, errNotConfirmed) {

@@ -83,7 +83,8 @@ func sameToken(a, b *Token) bool {
 
 // tokens returns a token for each forge with a project and a credential for
 // its host. When getting a token fails, the cached token is used until it
-// expires.
+// expires, unless it covers a repository the token is no longer requested
+// for.
 func (fc *Client) tokens(ctx context.Context, forges []Forge) ([]*Token, error) {
 	var tokens []*Token
 	var errs []error
@@ -91,10 +92,17 @@ func (fc *Client) tokens(ctx context.Context, forges []Forge) ([]*Token, error) 
 		if f.Project == "" {
 			continue
 		}
-		tok, err := fc.get(ctx, f)
+		projects, err := fc.projects(f)
 		if err != nil {
 			errs = append(errs, err)
-			tok = fc.usable(f)
+			continue
+		}
+		tok, err := fc.get(ctx, f, projects)
+		if err != nil {
+			errs = append(errs, err)
+			if tok == nil {
+				tok = fc.usable(f, projects)
+			}
 		}
 		if tok != nil {
 			tokens = append(tokens, tok)
@@ -107,7 +115,7 @@ func (fc *Client) tokens(ctx context.Context, forges []Forge) ([]*Token, error) 
 // its host.
 func (fc *Client) configured(forges []Forge) bool {
 	for _, f := range forges {
-		if f.Project != "" && (fc.Settings.GitHubFor(f.Host) != nil || fc.Settings.GitLabFor(f.Host) != nil) {
+		if f.Project != "" && f.HasCredential(fc.Settings) {
 			return true
 		}
 	}

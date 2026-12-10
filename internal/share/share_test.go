@@ -57,6 +57,41 @@ func TestFilterDockerConfig(t *testing.T) {
 	}
 }
 
+func TestWithoutCredentials(t *testing.T) {
+	in := `[user]
+	name = Test
+[credential]
+	helper = store
+[credential "https://gitlab.example.com"]
+	helper = !glab auth git-credential
+	username = me
+[url "https://example.com/"]
+	insteadOf = git@example.com:
+[credential]
+	useHttpPath = true
+`
+	want := `[user]
+	name = Test
+[url "https://example.com/"]
+	insteadOf = git@example.com:
+`
+	out, err := withoutCredentials([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(out) != want {
+		t.Errorf("got:\n%s\nwant:\n%s", out, want)
+	}
+
+	plain := "[user]\n\tname = Test\n"
+	if out, err := withoutCredentials([]byte(plain)); err != nil || string(out) != plain {
+		t.Errorf("without credentials: %q, %v", out, err)
+	}
+	if _, err := withoutCredentials([]byte("[broken")); err == nil {
+		t.Error("invalid config accepted")
+	}
+}
+
 func TestWatch(t *testing.T) {
 	home := t.TempDir()
 	dotfiles := filepath.Join(home, "dotfiles")

@@ -1,11 +1,15 @@
 package project
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/antevens/devc/internal/config"
+	"github.com/antevens/devc/internal/forge"
 )
 
 func TestFeaturesFor(t *testing.T) {
@@ -83,5 +87,20 @@ func TestNearestWorkspace(t *testing.T) {
 		if got := nearestWorkspace(tt.dir, folders, hasConfig); got != tt.want {
 			t.Errorf("nearestWorkspace(%s) = %s, want %s", tt.dir, got, tt.want)
 		}
+	}
+}
+
+func TestReportNoCredential(t *testing.T) {
+	forges := []forge.Forge{
+		{Kind: forge.GitLab, Host: "gitlab.example.com", Project: "group/repo"},
+		{Kind: forge.GitHub, Host: "github.com", Project: "owner/mirror"},
+		{Kind: forge.GitLab, Host: "gitlab.com"},
+	}
+	s := config.Settings{GitLab: []config.GitLab{{Host: "gitlab.example.com"}}}
+	var out bytes.Buffer
+	reportNoCredential(&out, forges, s)
+	want := "devc: no token for github.com/owner/mirror: no credential for github.com, add one with devc credential github (see devc help credential)\n"
+	if out.String() != want {
+		t.Errorf("got %q, want %q", out.String(), want)
 	}
 }

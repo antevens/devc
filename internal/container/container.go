@@ -167,6 +167,17 @@ func (c *Container) lookupUser() error {
 	return nil
 }
 
+// HasMount reports whether target is a mount destination of the container.
+func (c *Container) HasMount(target string) bool {
+	target = path.Clean(target)
+	for _, m := range c.mounts {
+		if path.Clean(m) == target {
+			return true
+		}
+	}
+	return false
+}
+
 // Covered reports whether target is a mount destination of the container or
 // lies under one, so that writing it would write into the mount.
 func (c *Container) Covered(target string) bool {

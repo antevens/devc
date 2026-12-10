@@ -16,14 +16,14 @@ var (
 	sysboxOnly = Options{Runtime: "sysbox-runc"}
 )
 
-// graftMounts are the bind mounts the graft dev-base feature declares, as
+// featureMounts are the bind mounts a dev container feature declares, as
 // the devcontainer CLI passes them to docker run.
-var graftMounts = []Mount{
+var featureMounts = []Mount{
 	{"/home/u/.claude", "/home/vscode/.claude"},
 	{"/home/u/.claude.json", "/home/vscode/.claude.json"},
 	{"/home/u/.gemini", "/home/vscode/.gemini"},
 	{"/home/u/.m2/repository", "/home/vscode/.m2/repository"},
-	{"/home/u/.expeto-dev-bash-history", "/commandhistory"},
+	{"/home/u/.dev-bash-history", "/commandhistory"},
 }
 
 func TestRewriteDevcontainerRun(t *testing.T) {
@@ -35,7 +35,7 @@ func TestRewriteDevcontainerRun(t *testing.T) {
 		"--mount", "type=bind,source=/home/u/.claude.json,target=/home/vscode/.claude.json",
 		"--mount=type=bind,src=/home/u/.gemini,dst=/home/vscode/.gemini",
 		"--mount", `"type=bind","source=/home/u/.m2/repository","target=/home/vscode/.m2/repository"`,
-		"-v", "/home/u/.expeto-dev-bash-history:/commandhistory",
+		"-v", "/home/u/.dev-bash-history:/commandhistory",
 		"--mount", "type=bind,source=/var/run/docker.sock,target=/var/run/docker-host.sock",
 		"-v", "/home/u/src/proj/.cache:/cache:ro",
 		"-l", "devcontainer.local_folder=/home/u/src/proj", "--privileged",
@@ -51,8 +51,8 @@ func TestRewriteDevcontainerRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(mounts, graftMounts) {
-		t.Errorf("label mounts:\ngot  %v\nwant %v", mounts, graftMounts)
+	if !reflect.DeepEqual(mounts, featureMounts) {
+		t.Errorf("label mounts:\ngot  %v\nwant %v", mounts, featureMounts)
 	}
 	want := []string{
 		"run", got[1], got[2], "--sig-proxy=false", "-a", "STDOUT", "-a", "STDERR",

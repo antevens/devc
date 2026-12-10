@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -153,12 +154,13 @@ func (p *Project) Up(ctx context.Context, extra ...string) error {
 	return err
 }
 
-// up runs devcontainer up with the missing features and devc as the CLI's
-// docker, which replaces bind mounts of the home directory's hidden entries
-// with copies and, with Sysbox set and sysbox installed, creates the
-// container with the sysbox runtime. It copies the replaced mounts into a
-// new container before running the lifecycle commands, so they find the
-// files where the mounts would have put them, then provisions the container.
+// up runs devcontainer up with the missing features, the workspace's Claude
+// state volume and devc as the CLI's docker, which replaces bind mounts of
+// the home directory's hidden entries with copies and, with Sysbox set and
+// sysbox installed, creates the container with the sysbox runtime. It
+// copies the replaced mounts into a new container before running the
+// lifecycle commands, so they find the files where the mounts would have put
+// them, then provisions the container.
 func (p *Project) up(ctx context.Context, extra ...string) (*container.Container, []forge.Forge, error) {
 	args := append([]string{"up"}, p.configArgs(true)...)
 
@@ -182,6 +184,10 @@ func (p *Project) up(ctx context.Context, extra ...string) (*container.Container
 	if features != nil {
 		args = append(args, "--additional-features", string(features))
 	}
+	if err := claude.CreateVolume(p.Workspace); err != nil {
+		return nil, nil, err
+	}
+	args = append(args, "--mount", claude.Mount(p.Workspace))
 
 	shimArgs, env, err := p.dockerShim()
 	if err != nil {
@@ -210,6 +216,18 @@ func (p *Project) up(ctx context.Context, extra ...string) (*container.Container
 	}
 	forges, err := p.provision(ctx, c)
 	return c, forges, err
+}
+
+// reportNoCredential writes a line to w for each forge of a git remote whose
+// host has no credential in the settings, so the container gets no token
+// for its repository.
+func reportNoCredential(w io.Writer, forges []forge.Forge, s config.Settings) {
+	for _, f := range forges {
+		if f.Project != "" && !f.HasCredential(s) {
+			fmt.Fprintf(w, "devc: no token for %s/%s: no credential for %s, add one with devc credential %s (see devc help credential)\n",
+				f.Host, f.Project, f.Host, f.Kind)
+		}
+	}
 }
 
 // configuration is the part of a devcontainer config devc reads.
@@ -270,11 +288,13 @@ func (p *Project) RemoteCommand(args []string) []string {
 	return claude.RemoteCommand(args, p.Name())
 }
 
-// provision installs requiredCommands, copies the shared files and installs
-// the Claude settings, forge tools, tokens and session files in the
-// container. Failures other than
-// copying the shared files and installing the session files are written to
-// stderr. It returns the workspace's forges.
+// provision installs requiredCommands, copies the shared files, installs
+// the Claude settings, links the Claude session state to its volume and
+// installs the forge tools, tokens and session files in the container, and
+// reports the repositories of the workspace's git remotes that get no token
+// for lack of a credential. Failures other than copying the shared files and
+// installing the session files are written to stderr. It returns the
+// workspace's forges.
 func (p *Project) provision(ctx context.Context, c *container.Container) ([]forge.Forge, error) {
 	if c.Privileged && c.Runtime != sysbox.Runtime {
 		warn(errors.New("the container runs privileged without sysbox, so root in it is root on the host; with sysbox installed, devc rebuild recreates it under sysbox"))
@@ -295,6 +315,9 @@ func (p *Project) provision(ctx context.Context, c *container.Container) ([]forg
 	if err := claude.Install(c, p.home); err != nil {
 		warn(err)
 	}
+	if err := claude.LinkState(c); err != nil {
+		warn(err)
+	}
 	forges := forge.Detect(p.Workspace, p.Settings)
 	if err := p.forges.InstallTools(ctx, c, forges, xdg.CacheDir(p.home), os.Stderr); err != nil {
 		warn(err)
@@ -302,6 +325,7 @@ func (p *Project) provision(ctx context.Context, c *container.Container) ([]forg
 	if err := p.forges.Install(ctx, c, forges); err != nil {
 		warn(err)
 	}
+	reportNoCredential(os.Stderr, forges, p.Settings)
 	return forges, installSession(c, p.Name())
 }
 

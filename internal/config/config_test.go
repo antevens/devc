@@ -36,6 +36,27 @@ func TestLoad(t *testing.T) {
 	}
 }
 
+func TestGitLabAllows(t *testing.T) {
+	g := GitLab{Projects: []string{"group/*", "other/sub/repo"}}
+	tests := []struct {
+		project string
+		want    bool
+	}{
+		{"group/repo", true},
+		{"group/sub/repo", false},
+		{"other/sub/repo", true},
+		{"other/repo", false},
+	}
+	for _, tt := range tests {
+		if got := g.Allows(tt.project); got != tt.want {
+			t.Errorf("Allows(%s) = %v, want %v", tt.project, got, tt.want)
+		}
+	}
+	if (GitLab{}).Allows("group/repo") {
+		t.Error("Allows without projects = true")
+	}
+}
+
 func TestShared(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", "")
