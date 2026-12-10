@@ -3,6 +3,8 @@ LDFLAGS := -s -w -X main.version=$(VERSION)
 PREFIX ?= $(HOME)/.local
 STATICCHECK_VERSION := v0.8.2
 SHELL_SCRIPTS := $(wildcard internal/assets/files/*.sh)
+# Tracked and untracked Go files, skipping anything git ignores.
+GO_FILES := $(shell git ls-files --cached --others --exclude-standard -- '*.go')
 
 .PHONY: all build install test fmt lint vet staticcheck shellcheck whitespace clean
 
@@ -18,10 +20,10 @@ test:
 	go test ./...
 
 fmt:
-	gofmt -s -w .
+	gofmt -s -w $(GO_FILES)
 
 lint: vet staticcheck shellcheck whitespace
-	@test -z "$$(gofmt -s -l .)" || { gofmt -s -l .; echo "run make fmt"; exit 1; }
+	@test -z "$$(gofmt -s -l $(GO_FILES))" || { gofmt -s -l $(GO_FILES); echo "run make fmt"; exit 1; }
 
 vet:
 	go vet ./...

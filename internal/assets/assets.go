@@ -30,6 +30,9 @@ const (
 	// ProfilePath sources the environment and defines the claude function
 	// for login shells.
 	ProfilePath = "/etc/profile.d/devc.sh"
+	// ClaudeStateDir is where the workspace's Claude state volume is
+	// mounted, owned by the remote user.
+	ClaudeStateDir = "/var/lib/devc/claude"
 )
 
 // File contents.
@@ -46,4 +49,6 @@ var (
 	Profile []byte
 	//go:embed files/merge-kubeconfig.sh
 	MergeKubeconfig []byte
+	//go:embed files/link-claude-state.sh
+	LinkClaudeState []byte
 )

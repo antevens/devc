@@ -91,33 +91,58 @@ func TestAppJWT(t *testing.T) {
 	}
 }
 
-// fakeGitlab is a GitLab API serving project access tokens of group/repo,
-// created with the credential "admin".
+// fakeGitlab is a GitLab API serving fine-grained personal access tokens,
+// created with the credential "admin", for the projects in its projects.
 type fakeGitlab struct {
 	mu       sync.Mutex
+	projects map[string]int
 	created  []map[string]any
 	inactive map[string]bool
 	revoked  []string
-	// selfStatus and createStatus fail the requests when set.
-	selfStatus, createStatus int
+	// userStatus and createStatus fail the requests when set.
+	userStatus, createStatus int
+	// extra is a permission reported for created tokens besides the
+	// requested ones.
+	extra string
+	// scopes are reported for the credential "admin", api when nil.
+	scopes []string
 }
 
 func (g *fakeGitlab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	admin := r.Header.Get("PRIVATE-TOKEN") == "admin"
+	path := r.URL.EscapedPath()
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v4/personal_access_tokens/self":
-		if g.selfStatus != 0 {
-			http.Error(w, "failed", g.selfStatus)
+	case r.Method == http.MethodGet && path == "/api/v4/user":
+		if g.userStatus != 0 {
+			http.Error(w, "failed", g.userStatus)
 			return
 		}
 		if g.inactive[r.Header.Get("PRIVATE-TOKEN")] {
 			http.Error(w, "invalid token", http.StatusUnauthorized)
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]any{"active": true})
-	case r.Method == http.MethodPost && r.URL.EscapedPath() == "/api/v4/projects/group%2Frepo/access_tokens":
-		if r.Header.Get("PRIVATE-TOKEN") != "admin" {
+		json.NewEncoder(w).Encode(map[string]any{"username": "me"})
+	case r.Method == http.MethodGet && path == "/api/v4/personal_access_tokens/self":
+		if !admin {
+			http.Error(w, "invalid token", http.StatusUnauthorized)
+			return
+		}
+		scopes := g.scopes
+		if scopes == nil {
+			scopes = []string{"api"}
+		}
+		json.NewEncoder(w).Encode(map[string]any{"id": 1, "scopes": scopes, "active": true})
+	case r.Method == http.MethodGet && strings.HasPrefix(path, "/api/v4/projects/") && admin:
+		id, ok := g.projects[r.URL.Path[len("/api/v4/projects/"):]]
+		if !ok {
+			http.Error(w, "404 Project Not Found", http.StatusNotFound)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"id": id})
+	case r.Method == http.MethodPost && path == "/api/v4/user/personal_access_tokens":
+		if !admin {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -130,13 +155,38 @@ func (g *fakeGitlab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.created = append(g.created, body)
 		// Two sessions renewing at once would both create a token.
 		time.Sleep(20 * time.Millisecond)
-		json.NewEncoder(w).Encode(map[string]any{"id": len(g.created), "token": fmt.Sprintf("glpat-%d", len(g.created)), "expires_at": body["expires_at"]})
-	case r.Method == http.MethodDelete:
-		g.revoked = append(g.revoked, r.URL.EscapedPath())
+		json.NewEncoder(w).Encode(map[string]any{
+			"id": len(g.created), "token": fmt.Sprintf("glpat-%d", len(g.created)),
+			"expires_at": body["expires_at"], "granular_scopes": g.report(body["granular_scopes"]),
+		})
+	case r.Method == http.MethodDelete && admin:
+		g.revoked = append(g.revoked, path)
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		http.Error(w, r.Method+" "+r.URL.Path, http.StatusNotFound)
 	}
+}
+
+// report returns requested granular scopes as GitLab reports them, one for
+// each project of a scope on selected memberships.
+func (g *fakeGitlab) report(requested any) []map[string]any {
+	var reported []map[string]any
+	scopes, _ := requested.([]any)
+	for _, s := range scopes {
+		scope := s.(map[string]any)
+		permissions := scope["permissions"].([]any)
+		if g.extra != "" {
+			permissions = append(slices.Clone(permissions), g.extra)
+		}
+		ids, _ := scope["project_ids"].([]any)
+		if len(ids) == 0 {
+			reported = append(reported, map[string]any{"access": scope["access"], "permissions": permissions, "project_id": nil, "group_id": nil})
+		}
+		for _, id := range ids {
+			reported = append(reported, map[string]any{"access": scope["access"], "permissions": permissions, "project_id": id, "group_id": nil})
+		}
+	}
+	return reported
 }
 
 func (g *fakeGitlab) set(fn func()) {
@@ -152,17 +202,31 @@ func (g *fakeGitlab) requests() ([]map[string]any, []string) {
 	return slices.Clone(g.created), slices.Clone(g.revoked)
 }
 
-// gitlabClient returns a client for group/repo on a fake GitLab, with its
-// tokens cached in a temporary state directory.
-func gitlabClient(t *testing.T) (*Client, Forge, *fakeGitlab) {
+// gitlabClient returns a client for group/repo on a fake GitLab, with the
+// projects patterns configured and its tokens cached in a temporary state
+// directory.
+func gitlabClient(t *testing.T, projects ...string) (*Client, Forge, *fakeGitlab) {
 	t.Helper()
-	g := &fakeGitlab{inactive: map[string]bool{}}
+	g := &fakeGitlab{projects: map[string]int{"group/repo": 10, "group/lib": 11, "other/lib": 12}, inactive: map[string]bool{}}
 	host, client := fakeForge(t, g.ServeHTTP)
 	home := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
-	fc := NewClient(config.Settings{GitLab: []config.GitLab{{Host: host, TokenCommand: "echo admin"}}}, home, "/src/repo")
+	fc := NewClient(config.Settings{GitLab: []config.GitLab{{Host: host, TokenCommand: "echo admin", Projects: projects}}}, home, "/src/repo")
 	fc.HTTP = client
 	return fc, Forge{Kind: GitLab, Host: host, Project: "group/repo"}, g
+}
+
+// projectIDs returns the project IDs of a token creation request's scope on
+// selected memberships.
+func projectIDs(t *testing.T, body map[string]any) []any {
+	t.Helper()
+	for _, s := range body["granular_scopes"].([]any) {
+		if scope := s.(map[string]any); scope["access"] == "selected_memberships" {
+			return scope["project_ids"].([]any)
+		}
+	}
+	t.Fatalf("no selected_memberships scope in %v", body)
+	return nil
 }
 
 // tokenOf returns the token tokens gets for f, and its error.
@@ -188,8 +252,24 @@ func TestGitlabToken(t *testing.T) {
 	}
 	body := created[0]
 	expiresAt := time.Now().UTC().Add(gitlabLifetime).Format(time.DateOnly)
-	if body["access_level"] != float64(30) || !reflect.DeepEqual(body["scopes"], []any{"api", "write_repository"}) || body["expires_at"] != expiresAt {
+	if !strings.HasPrefix(body["name"].(string), "devc ") || body["expires_at"] != expiresAt || body["scopes"] != nil {
 		t.Errorf("token request = %v", body)
+	}
+	scopes, err := json.Marshal(body["granular_scopes"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantScopes, err := json.Marshal(gitlabScopes([]int{10}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(scopes) != string(wantScopes) {
+		t.Errorf("granular scopes = %s, want %s", scopes, wantScopes)
+	}
+	for _, p := range []string{"approve_merge_request", "merge_merge_request", "run_job", "read_personal_access_token"} {
+		if strings.Contains(string(scopes), `"`+p+`"`) {
+			t.Errorf("token requested with %s", p)
+		}
 	}
 	if want, _ := time.Parse(time.DateOnly, expiresAt); !fc.Cached(f).Expires.Equal(want) {
 		t.Errorf("expires %v, want %v", fc.Cached(f).Expires, want)
@@ -206,17 +286,17 @@ func TestGitlabToken(t *testing.T) {
 	if err := fc.revokeRetired(ctx, f); err != nil {
 		t.Fatal(err)
 	}
-	if _, revoked := g.requests(); !reflect.DeepEqual(revoked, []string{"/api/v4/projects/group%2Frepo/access_tokens/1"}) {
+	if _, revoked := g.requests(); !reflect.DeepEqual(revoked, []string{"/api/v4/personal_access_tokens/1"}) {
 		t.Errorf("revoked = %v", revoked)
 	}
 
 	// Failing checks keep the token.
-	g.set(func() { g.selfStatus = http.StatusBadGateway })
+	g.set(func() { g.userStatus = http.StatusBadGateway })
 	tok, err := tokenOf(t, fc, f)
 	if created, _ := g.requests(); tok != "glpat-2" || err == nil || len(created) != 2 {
 		t.Errorf("failed check: %s, %v, %d created", tok, err, len(created))
 	}
-	g.set(func() { g.selfStatus = 0 })
+	g.set(func() { g.userStatus = 0 })
 
 	if err := fc.RevokeAll(ctx); err != nil {
 		t.Fatal(err)
@@ -224,7 +304,102 @@ func TestGitlabToken(t *testing.T) {
 	if fc.Cached(f) != nil {
 		t.Error("token still cached after RevokeAll")
 	}
-	if _, revoked := g.requests(); len(revoked) != 2 || revoked[1] != "/api/v4/projects/group%2Frepo/access_tokens/2" {
+	if _, revoked := g.requests(); len(revoked) != 2 || revoked[1] != "/api/v4/personal_access_tokens/2" {
+		t.Errorf("revoked = %v", revoked)
+	}
+}
+
+func TestGitlabTokenSubmodules(t *testing.T) {
+	fc, f, g := gitlabClient(t, "group/*")
+	ctx := context.Background()
+	f.Submodules = []string{"group/gone", "group/lib", "other/lib"}
+
+	// other/lib is not configured, group/gone cannot be looked up.
+	tokens, err := fc.tokens(ctx, []Forge{f})
+	if len(tokens) != 1 || tokens[0].Token != "glpat-1" || err == nil || !strings.Contains(err.Error(), "group/gone") {
+		t.Fatalf("tokens = %v, %v", tokens, err)
+	}
+	created, _ := g.requests()
+	if ids := projectIDs(t, created[0]); !reflect.DeepEqual(ids, []any{float64(10), float64(11)}) {
+		t.Errorf("project IDs = %v", ids)
+	}
+	if got := fc.Cached(f).Projects; !reflect.DeepEqual(got, []string{"group/repo", "group/gone", "group/lib"}) {
+		t.Errorf("cached projects = %v", got)
+	}
+
+	// The same projects reuse the token, others replace it.
+	if tok, err := tokenOf(t, fc, f); tok != "glpat-1" || err != nil {
+		t.Errorf("same projects: %s, %v", tok, err)
+	}
+	f.Submodules = []string{"group/lib"}
+	if tok, err := tokenOf(t, fc, f); tok != "glpat-2" || err != nil {
+		t.Errorf("other projects: %s, %v", tok, err)
+	}
+
+	// A project the settings do not allow gets no token, and its cached
+	// token is not used.
+	fc.Settings.GitLab[0].Projects = []string{"other/*"}
+	if tokens, err := fc.tokens(ctx, []Forge{f}); len(tokens) != 0 || err == nil {
+		t.Errorf("project not allowed: %v, %v", tokens, err)
+	}
+	if created, _ := g.requests(); len(created) != 2 {
+		t.Errorf("created %d tokens", len(created))
+	}
+}
+
+func TestGitlabTokenUnexpectedGrant(t *testing.T) {
+	fc, f, g := gitlabClient(t)
+	g.set(func() { g.extra = "merge_merge_request" })
+	if tokens, err := fc.tokens(context.Background(), []Forge{f}); len(tokens) != 0 || err == nil {
+		t.Fatalf("tokens = %v, %v", tokens, err)
+	}
+	if _, revoked := g.requests(); !reflect.DeepEqual(revoked, []string{"/api/v4/personal_access_tokens/1"}) {
+		t.Errorf("revoked = %v", revoked)
+	}
+	if fc.Cached(f) != nil {
+		t.Error("token with other permissions cached")
+	}
+}
+
+func TestGrantsRequested(t *testing.T) {
+	requested := gitlabScopes([]int{10, 11})
+	var reported []scopeGrant
+	for _, s := range requested {
+		if len(s.ProjectIDs) == 0 {
+			reported = append(reported, scopeGrant{Access: s.Access, Permissions: s.Permissions})
+		}
+		for _, id := range s.ProjectIDs {
+			reported = append(reported, scopeGrant{Access: s.Access, Permissions: s.Permissions, ProjectID: id})
+		}
+	}
+	if !grantsRequested(requested, reported) {
+		t.Error("reported scopes not accepted")
+	}
+	if grantsRequested(requested, nil) {
+		t.Error("no reported scopes accepted")
+	}
+	if grantsRequested(requested, append(slices.Clone(reported), scopeGrant{Access: "selected_memberships", Permissions: []string{"read_project"}, GroupID: 3})) {
+		t.Error("extra group accepted")
+	}
+	if grantsRequested(requested, reported[1:]) {
+		t.Error("missing project accepted")
+	}
+}
+
+func TestGitlabTokenReplacesProjectAccessToken(t *testing.T) {
+	fc, f, g := gitlabClient(t)
+	ctx := context.Background()
+	legacy := cache{Token: Token{Kind: GitLab, Host: f.Host, Project: f.Project, ID: 5, Token: "glpat-old", Expires: time.Now().Add(20 * 24 * time.Hour)}}
+	if err := fc.save(fc.file(f), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if tok, err := tokenOf(t, fc, f); tok != "glpat-1" || err != nil {
+		t.Fatalf("token: %s, %v", tok, err)
+	}
+	if err := fc.revokeRetired(ctx, f); err != nil {
+		t.Fatal(err)
+	}
+	if _, revoked := g.requests(); !reflect.DeepEqual(revoked, []string{"/api/v4/projects/group%2Frepo/access_tokens/5"}) {
 		t.Errorf("revoked = %v", revoked)
 	}
 }
@@ -277,7 +452,7 @@ func TestGitlabTokenConcurrent(t *testing.T) {
 				return
 			}
 			defer unlock()
-			if tok, err := c.get(context.Background(), f); err != nil {
+			if tok, err := c.get(context.Background(), f, []string{f.Project}); err != nil {
 				t.Error(err)
 			} else {
 				got[i] = tok.Token
@@ -357,5 +532,119 @@ func TestGithubToken(t *testing.T) {
 
 	if tok, err := fc.githubToken(context.Background(), Forge{Kind: GitHub, Host: "github.com", Project: "owner/repo"}); tok != nil || err != nil {
 		t.Errorf("unconfigured host: %v, %v", tok, err)
+	}
+}
+
+func TestCheckGitLab(t *testing.T) {
+	fc, f, g := gitlabClient(t)
+	fc.Settings = config.Settings{}
+	c := config.GitLab{Host: f.Host, TokenCommand: "echo admin"}
+	if err := fc.CheckGitLab(context.Background(), f, c); err != nil {
+		t.Fatal(err)
+	}
+
+	missing := f
+	missing.Project = "group/missing"
+	tests := []struct {
+		name    string
+		f       Forge
+		command string
+		scopes  []string
+		want    string
+	}{
+		{"failing command", f, "exit 3", nil, "exit status 3"},
+		{"no output", f, "true", nil, "printed nothing"},
+		{"rejected token", f, "echo other", nil, "401 Unauthorized"},
+		{"scope", f, "echo admin", []string{"read_api", "write_repository"}, "lacks the api scope, it has read_api, write_repository"},
+		{"project", missing, "echo admin", nil, "look up group/missing"},
+	}
+	for _, tt := range tests {
+		g.set(func() { g.scopes = tt.scopes })
+		c := config.GitLab{Host: f.Host, TokenCommand: tt.command}
+		if err := fc.CheckGitLab(context.Background(), tt.f, c); err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s: got %v, want an error containing %q", tt.name, err, tt.want)
+		}
+	}
+	if created, _ := g.requests(); len(created) != 0 {
+		t.Errorf("checks created tokens: %v", created)
+	}
+}
+
+func TestCheckGitHub(t *testing.T) {
+	home := t.TempDir()
+	keyFile := filepath.Join(home, "app.pem")
+	writeKey(t, keyFile, false)
+
+	// The App of solo is installed on owner, on two of its repositories, and
+	// on the organization org.
+	permissions := map[string]map[string]string{
+		"owner/repo":     {"contents": "write", "pull_requests": "write", "metadata": "read"},
+		"owner/readonly": {"contents": "read", "metadata": "read"},
+	}
+	accounts := map[string]string{
+		"users/owner": "https://gh.example/settings/installations/7",
+		"orgs/org":    "https://gh.example/organizations/org/settings/installations/8",
+	}
+	host, client := fakeForge(t, func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ey") || r.Method != http.MethodGet {
+			http.Error(w, "no jwt", http.StatusUnauthorized)
+			return
+		}
+		path := strings.TrimPrefix(r.URL.Path, "/api/v3/")
+		if path == "app" {
+			json.NewEncoder(w).Encode(map[string]any{"id": 1, "slug": "devc-solo", "html_url": "https://gh.example/apps/devc-solo", "owner": map[string]any{"login": "Solo"}})
+			return
+		}
+		account, ok := strings.CutSuffix(path, "/installation")
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		if account == "users/broken" {
+			http.Error(w, "failed", http.StatusInternalServerError)
+			return
+		}
+		if p, found := permissions[strings.TrimPrefix(account, "repos/")]; found {
+			json.NewEncoder(w).Encode(map[string]any{"id": 7, "permissions": p})
+			return
+		}
+		if url, found := accounts[account]; found {
+			json.NewEncoder(w).Encode(map[string]any{"id": 7, "html_url": url})
+			return
+		}
+		http.NotFound(w, r)
+	})
+	fc := NewClient(config.Settings{}, home, "/src/repo")
+	fc.HTTP = client
+	app := config.GitHub{Host: host, AppID: "1", PrivateKeyFile: keyFile}
+
+	if err := fc.CheckGitHub(context.Background(), Forge{Kind: GitHub, Host: host, Project: "owner/repo"}, app); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		project string
+		app     config.GitHub
+		want    string
+	}{
+		{"owner/readonly", app, "lacks the permissions contents: write, pull_requests: write on owner/readonly"},
+		{"owner/other", app, "GitHub App 1 is installed on owner without owner/other; add the repository at https://gh.example/settings/installations/7"},
+		{"org/other", app, "GitHub App 1 is installed on org without org/other; add the repository at https://gh.example/organizations/org/settings/installations/8"},
+		{"solo/repo", app, "GitHub App 1 is not installed on solo; install it from https://gh.example/apps/devc-solo"},
+		{"stranger/repo", app, "GitHub App 1 of Solo is not installed on stranger; install it from https://gh.example/apps/devc-solo or, if it can only be installed on Solo, register an App owned by stranger"},
+		{"broken/repo", app, "find its installation on broken: GET"},
+		{"owner/repo", config.GitHub{Host: host, AppID: "1", PrivateKeyFile: filepath.Join(home, "missing.pem")}, "read GitHub App private key"},
+		{"group/sub/repo", app, "unexpected GitHub repository"},
+	}
+	for _, tt := range tests {
+		err := fc.CheckGitHub(context.Background(), Forge{Kind: GitHub, Host: host, Project: tt.project}, tt.app)
+		if err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s: got %v, want an error containing %q", tt.project, err, tt.want)
+		}
+	}
+
+	fc.Settings = config.Settings{GitHub: []config.GitHub{app}}
+	_, err := fc.githubToken(context.Background(), Forge{Kind: GitHub, Host: host, Project: "solo/repo"})
+	if err == nil || !strings.Contains(err.Error(), "install it from https://gh.example/apps/devc-solo") {
+		t.Errorf("token for a repository without the App: %v", err)
 	}
 }

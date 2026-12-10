@@ -61,6 +61,25 @@ func TestMountOverlap(t *testing.T) {
 	}
 }
 
+func TestHasMount(t *testing.T) {
+	c := &Container{mounts: []string{"/workspaces/repo", "/var/lib/devc/claude/"}}
+	tests := []struct {
+		target string
+		want   bool
+	}{
+		{"/var/lib/devc/claude", true},
+		{"/var/lib/devc/claude/", true},
+		{"/workspaces/repo", true},
+		{"/var/lib/devc", false},
+		{"/var/lib/devc/claude/projects", false},
+	}
+	for _, tt := range tests {
+		if got := c.HasMount(tt.target); got != tt.want {
+			t.Errorf("HasMount(%s) = %v, want %v", tt.target, got, tt.want)
+		}
+	}
+}
+
 func TestExtractRefusesMounts(t *testing.T) {
 	c := &Container{ID: "unused", Home: "/home/vscode", mounts: []string{"/home/vscode/.claude.json"}}
 	var buf bytes.Buffer

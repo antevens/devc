@@ -31,7 +31,29 @@ function _devc_complete() {
       completion)
         mapfile -t COMPREPLY < <(compgen -W "bash" -- "${cur}")
         ;;
+      credential)
+        mapfile -t COMPREPLY < <(compgen -W "gitlab github" -- "${cur}")
+        ;;
+      help)
+        mapfile -t COMPREPLY < <(compgen -W "credential" -- "${cur}")
+        ;;
       *) ;;
+    esac
+  elif [[ "${COMP_WORDS[1]}" == "credential" ]]; then
+    case "${COMP_WORDS[COMP_CWORD-1]}" in
+      --key)
+        mapfile -t COMPREPLY < <(compgen -f -- "${cur}")
+        ;;
+      --host | --token-command | --project | --app-id) ;;
+      *)
+        local options=""
+        case "${COMP_WORDS[2]}" in
+          gitlab) options="--host --token-command --project" ;;
+          github) options="--host --create --app-id --key" ;;
+          *) ;;
+        esac
+        mapfile -t COMPREPLY < <(compgen -W "${options}" -- "${cur}")
+        ;;
     esac
   fi
 }

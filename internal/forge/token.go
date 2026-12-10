@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -24,17 +25,38 @@ import (
 // renewBefore is how long before expiry a token is replaced.
 var renewBefore = map[Kind]time.Duration{
 	GitHub: 15 * time.Minute,
-	GitLab: 7 * 24 * time.Hour,
+	GitLab: 2 * 24 * time.Hour,
 }
 
-// Token is a token limited to one repository.
+// Token is a token limited to a workspace's repositories.
 type Token struct {
-	Kind    Kind      `json:"kind"`
-	Host    string    `json:"host"`
-	Project string    `json:"project"`
-	ID      int       `json:"id,omitempty"`
-	Token   string    `json:"token"`
-	Expires time.Time `json:"expires"`
+	Kind    Kind   `json:"kind"`
+	Host    string `json:"host"`
+	Project string `json:"project"`
+	// Projects are the repositories the token was requested for, Project
+	// first. Empty for tokens cached by earlier devc versions, which cover
+	// Project only.
+	Projects []string `json:"projects,omitempty"`
+	// Personal marks a GitLab fine-grained personal access token. Other
+	// GitLab tokens are project access tokens of Project.
+	Personal bool      `json:"personal,omitempty"`
+	ID       int       `json:"id,omitempty"`
+	Token    string    `json:"token"`
+	Expires  time.Time `json:"expires"`
+}
+
+// covered returns the repositories the token was requested for.
+func (t *Token) covered() []string {
+	if len(t.Projects) == 0 {
+		return []string{t.Project}
+	}
+	return t.Projects
+}
+
+// fits reports whether the token is the kind devc creates, requested for
+// exactly projects.
+func (t *Token) fits(projects []string) bool {
+	return slices.Equal(t.covered(), projects) && (t.Kind != GitLab || t.Personal)
 }
 
 // cache is the cached token of a repository and the tokens it replaced that
@@ -70,17 +92,39 @@ func NewClient(s config.Settings, home, workspace string) *Client {
 	}
 }
 
-// get returns a token for the forge's repository: the cached token, or a new
-// one when there is none, it is about to expire or it has been revoked. A
-// replaced token is kept in the cache as retired until revokeRetired. It
-// returns nil when no credential is configured for the host. Callers hold
-// the lock.
-func (fc *Client) get(ctx context.Context, f Forge) (*Token, error) {
+// projects returns the repositories a token for the forge is requested for:
+// its project and, on GitLab, the submodule projects the host's settings
+// allow. It returns an error when the settings do not allow the project.
+func (fc *Client) projects(f Forge) ([]string, error) {
+	c := fc.Settings.GitLabFor(f.Host)
+	if f.Kind != GitLab || c == nil {
+		return []string{f.Project}, nil
+	}
+	if len(c.Projects) > 0 && !c.Allows(f.Project) {
+		return nil, fmt.Errorf("no %s token: %s does not match the projects configured for the host", f.Host, f.Project)
+	}
+	projects := []string{f.Project}
+	for _, p := range f.Submodules {
+		if c.Allows(p) {
+			projects = append(projects, p)
+		}
+	}
+	return projects, nil
+}
+
+// get returns a token for projects, the forge's repositories: the cached
+// token, or a new one when there is none, it was requested for other
+// projects, it is about to expire or it has been revoked. A replaced token
+// is kept in the cache as retired until revokeRetired. It returns nil when no
+// credential is configured for the host. A new token is returned with an
+// error when it leaves out projects GitLab could not find. Callers hold the
+// lock.
+func (fc *Client) get(ctx context.Context, f Forge, projects []string) (*Token, error) {
 	cached, err := fc.load(fc.file(f))
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	if cached != nil && time.Until(cached.Expires) > renewBefore[f.Kind] {
+	if cached != nil && cached.fits(projects) && time.Until(cached.Expires) > renewBefore[f.Kind] {
 		active, err := fc.active(ctx, &cached.Token)
 		if err != nil {
 			return nil, fmt.Errorf("check %s token for %s: %w", f.Host, f.Project, err)
@@ -93,11 +137,11 @@ func (fc *Client) get(ctx context.Context, f Forge) (*Token, error) {
 	var tok *Token
 	switch f.Kind {
 	case GitLab:
-		tok, err = fc.gitlabToken(ctx, f)
+		tok, err = fc.gitlabToken(ctx, f, projects)
 	case GitHub:
 		tok, err = fc.githubToken(ctx, f)
 	}
-	if err != nil || tok == nil {
+	if tok == nil {
 		return nil, err
 	}
 	next := cache{Token: *tok}
@@ -108,7 +152,7 @@ func (fc *Client) get(ctx context.Context, f Forge) (*Token, error) {
 		return nil, fmt.Errorf("cache %s token for %s, which stays valid until %s: %w",
 			f.Host, f.Project, tok.Expires.Format(time.DateTime), err)
 	}
-	return tok, nil
+	return tok, err
 }
 
 // Cached returns the cached token for the forge's repository, nil if there
@@ -122,11 +166,16 @@ func (fc *Client) Cached(f Forge) *Token {
 }
 
 // usable returns the cached token for the forge's repository if it has not
-// expired, nil otherwise.
-func (fc *Client) usable(f Forge) *Token {
+// expired and covers no repository outside projects, nil otherwise.
+func (fc *Client) usable(f Forge, projects []string) *Token {
 	tok := fc.Cached(f)
 	if tok == nil || !time.Now().Before(tok.Expires) {
 		return nil
+	}
+	for _, p := range tok.covered() {
+		if !slices.Contains(projects, p) {
+			return nil
+		}
 	}
 	return tok
 }
@@ -198,7 +247,7 @@ func (fc *Client) revoke(ctx context.Context, tok *Token) error {
 	var err error
 	switch tok.Kind {
 	case GitLab:
-		err = fc.revokeGitlabToken(ctx, tok)
+		err = fc.revokeGitlab(ctx, tok)
 	case GitHub:
 		err = fc.revokeGithubToken(ctx, tok)
 	}
@@ -214,15 +263,12 @@ func (fc *Client) active(ctx context.Context, tok *Token) (bool, error) {
 	if tok.Kind != GitLab {
 		return true, nil
 	}
-	var self struct {
-		Active bool `json:"active"`
-	}
-	err := fc.call(ctx, http.MethodGet, gitlabAPI(tok.Host)+"/personal_access_tokens/self",
-		map[string]string{"PRIVATE-TOKEN": tok.Token}, nil, &self)
+	err := fc.call(ctx, http.MethodGet, gitlabAPI(tok.Host)+"/user",
+		map[string]string{"PRIVATE-TOKEN": tok.Token}, nil, nil)
 	if hasStatus(err, http.StatusUnauthorized) {
 		return false, nil
 	}
-	return self.Active, err
+	return err == nil, err
 }
 
 // lock takes the workspace's token lock, so that one devc process at a time

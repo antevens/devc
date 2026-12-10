@@ -5,12 +5,15 @@ package share
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/antevens/devc/internal/archive"
@@ -43,12 +46,17 @@ var Trees = []Tree{
 }
 
 // files are copied when a session starts.
-var files = []string{".claude.json", ".gitconfig"}
+var files = []string{".claude.json"}
+
+// gitConfigFile is copied when a session starts, without its credential
+// sections.
+const gitConfigFile = ".gitconfig"
 
 // Copies reports whether Sync copies the host path source to the container
 // path target: both are the same entry of the host and container home
-// directories, under a top-level entry Sync copies with its own rules. A
-// mount of ~/.docker is one: Sync shares only the filtered docker config.
+// directories, under a top-level entry Sync copies with its own rules.
+// Mounts of ~/.docker and ~/.gitconfig are among them: Sync shares only the
+// filtered docker and git configs.
 func Copies(source, target, home, containerHome string) bool {
 	hostRel, err := filepath.Rel(home, source)
 	if err != nil || !filepath.IsLocal(hostRel) {
@@ -59,7 +67,7 @@ func Copies(source, target, home, containerHome string) bool {
 		return false
 	}
 	first, _, _ := strings.Cut(filepath.ToSlash(hostRel), "/")
-	if first == ".docker" {
+	if first == ".docker" || first == gitConfigFile {
 		return true
 	}
 	for _, t := range Trees {
@@ -101,6 +109,11 @@ func Sync(c *container.Container, home string, warnings io.Writer) error {
 		}
 		if err := a.AddTree(name, filepath.Join(home, name), nil); err != nil {
 			return err
+		}
+	}
+	if !mounted(c, gitConfigFile, warnings) {
+		if err := addGitConfig(a, home); err != nil {
+			fmt.Fprintf(warnings, "devc: not sharing ~/%s: %v\n", gitConfigFile, err)
 		}
 	}
 	if !mounted(c, ".docker", warnings) {
@@ -166,6 +179,77 @@ func extract(c *container.Container, a *archive.Archive) error {
 		return err
 	}
 	return c.ExtractHome(data)
+}
+
+// addGitConfig adds the host's git config without its credential sections:
+// their helpers would answer for the host's credential stores, and store
+// helpers would keep copies of the tokens git uses in the container.
+func addGitConfig(a *archive.Archive, home string) error {
+	src := filepath.Join(home, gitConfigFile)
+	info, err := os.Stat(src)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	filtered, err := withoutCredentials(data)
+	if err != nil {
+		return err
+	}
+	a.AddFile(gitConfigFile, filtered, info.Mode().Perm())
+	return nil
+}
+
+// withoutCredentials returns git config data without its credential and
+// credential.<url> sections, using git to parse it.
+func withoutCredentials(data []byte) ([]byte, error) {
+	f, err := os.CreateTemp("", "devc-gitconfig-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(f.Name())
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return nil, err
+	}
+	if err := f.Close(); err != nil {
+		return nil, err
+	}
+
+	out, err := exec.Command("git", "config", "--file", f.Name(), "--null", "--name-only", "--get-regexp", `^credential\.`).Output()
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+		return data, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read git config: %w", gitError(err))
+	}
+	var sections []string
+	for key := range strings.SplitSeq(strings.TrimSuffix(string(out), "\x00"), "\x00") {
+		if section := key[:strings.LastIndex(key, ".")]; !slices.Contains(sections, section) {
+			sections = append(sections, section)
+		}
+	}
+	for _, section := range sections {
+		if err := exec.Command("git", "config", "--file", f.Name(), "--remove-section", section).Run(); err != nil {
+			return nil, fmt.Errorf("remove git config section %s: %w", section, gitError(err))
+		}
+	}
+	return os.ReadFile(f.Name())
+}
+
+// gitError adds git's error output to err.
+func gitError(err error) error {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && len(exitErr.Stderr) > 0 {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(exitErr.Stderr)))
+	}
+	return err
 }
 
 // addDockerConfig adds the host's docker config without the credentials of

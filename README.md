@@ -49,7 +49,12 @@ devc stop | down   Stop the devcontainer
 devc rm [-y] [name|id...]
                    Remove the given devcontainers, or the workspace's after
                    confirmation, and revoke their repository tokens
+                   and the Claude session volume of workspaces left without
+                   a devcontainer
 devc init          Copy the shared config into .devcontainer/ to customise it
+devc credential gitlab|github [options]
+                   Add the credential repository tokens are created with for a
+                   host of the workspace's git remotes, see devc help credential
 devc ls            List all devcontainers with their IDs and names
 
 devc --no-history <command>
@@ -77,8 +82,11 @@ confirmation. It needs a terminal for the prompt, or `-y` to skip it.
 not devcontainers are refused.
 
 For Docker Compose configs the other containers and the networks of the
-Compose project are removed too. Named volumes are kept. `devc stop` stops
-the whole Compose project.
+Compose project are removed too. The project's named volumes are kept.
+`devc stop` stops the whole Compose project.
+
+Once a workspace has no devcontainer left, its
+[Claude session volume](#claude-sessions) is removed too.
 
 ## Sysbox
 
@@ -119,6 +127,8 @@ passed to the devcontainer CLI or copied into the running container:
 - `--additional-features` installs claude (and Node.js, which it needs) when
   the config has no claude-code feature. Features the config already has
   keep their options.
+- `--mount` mounts the workspace's
+  [Claude session volume](#claude-sessions).
 - Files are copied into the remote user's home directory, whichever user
   and image the config uses.
 
@@ -138,8 +148,8 @@ is a hidden entry of your home directory, or inside one, with a copy:
   owned by the remote user. Sources missing on the host are skipped.
 - Sources devc shares anyway, `~/.claude`, `~/.claude.json`, `~/.ai`,
   `~/.gitconfig` and `~/.docker`, are copied as described under
-  [Shared files](#shared-files): per-machine Claude state stays on the host
-  and docker upload credentials are left out.
+  [Shared files](#shared-files): per-machine Claude state stays on the host,
+  and git credential helpers and docker upload credentials are left out.
 - Changes made in the container stay in the container.
 
 The workspace folder and mounts from outside your home directory stay
@@ -158,7 +168,7 @@ dotfiles kept in another directory work:
 | `~/.claude` | Settings, CLAUDE.md, agents, commands, skills, plugins and credentials. Session state such as `projects/`, `todos/` and `history.jsonl` stays per machine. |
 | `~/.claude.json` | Account and MCP server config. |
 | `~/.ai` | AI preferences. |
-| `~/.gitconfig` | |
+| `~/.gitconfig` | The `credential` and `credential "<url>"` sections are removed: their helpers would answer for the host's credential stores, and a `store` helper would keep a copy of every token git uses. Not copied when git cannot read it. |
 | `~/.docker/config.json` | Registries whose name contains `upload` are removed and the file is read-only, leaving pull access only. |
 | `microk8s config` | Merged into `~/.kube/config` when microk8s is installed and running on the host. Other clusters in it are kept, as is the current context, so a kind cluster in the container stays the default. Merging needs `kubectl` in the container; without it the file is only written when there is none. |
 
@@ -184,6 +194,26 @@ Run devc with `--no-history` to leave the container's shell history alone.
 While a devc session runs, changes to `~/.claude` and `~/.ai`
 on the host are copied into the container. Changes made in the container are
 not copied back. Sync errors are logged to `~/.local/state/devc/devc.log`.
+
+## Claude sessions
+
+Claude Code keeps its sessions in `~/.claude` in the container: transcripts
+and memory in `projects/`, checkpoints in `file-history/`, and `plans/`,
+`todos/` and `tasks/`. devc keeps these directories in a Docker volume for
+each workspace, so `claude --continue` and `claude --resume` find the
+sessions after `devc update` and `devc rebuild`:
+
+- devc creates the volume `devc-claude-<folder>-<hash>`, labelled
+  `devc.workspace` with the workspace folder, and mounts it at
+  `/var/lib/devc/claude` with the devcontainer CLI's `--mount`.
+- When a session starts, devc links those directories of `~/.claude` to the
+  volume. A directory written before it was linked is moved into the volume.
+- The volume is owned by the remote user and stays on the Docker host; the
+  sessions are not copied to the host's `~/.claude`.
+- `devc rm` removes the volume once the workspace has no devcontainer left.
+- A container created without the volume warns at the start of each
+  session; `devc rebuild` recreates it with the volume.
+- A config that mounts `~/.claude` keeps the sessions in its own mount.
 
 ## Claude settings precedence
 
@@ -231,13 +261,14 @@ unchanged.
 
 ## devc config
 
-Optional settings live in `~/.config/devc/config.json`:
+Optional settings live in `~/.config/devc/config.json`. `devc credential`
+adds GitLab and GitHub entries to it, see [GitHub and GitLab](#github-and-gitlab):
 
 ```json
 {
   "remote_control": true,
   "gitlab": [
-    {"host": "gitlab.com", "token_command": "pass show gitlab/devc"}
+    {"host": "gitlab.com", "token_command": "pass show gitlab/devc", "projects": ["group/*"]}
   ],
   "github": [
     {"host": "github.com", "app_id": "123456", "private_key_file": "~/.config/devc/github-app.pem"}
@@ -253,27 +284,120 @@ or `glab`, in the container if missing, from the official release archive
 verified against its published checksums and cached in `~/.cache/devc`.
 
 With a credential configured for the remote's host, devc also gives the
-container a token limited to that one repository. The credential that
-creates these tokens is only used on the host and is never copied into the
-container.
+container a token limited to the workspace's repositories. The credential
+that creates these tokens is only used on the host and is never copied into
+the container. When a session starts, and on `devc up`, devc names each
+repository of the workspace's git remotes that gets no token for lack of a
+credential.
 
-- **GitLab**: `token_command` prints a token with the `api` scope from a user
-  with at least the Maintainer role on the project. devc creates a project
-  access token with the Developer role and the `api` and `write_repository`
-  scopes, valid for 30 days and replaced a week before it expires. It can
-  push to unprotected branches and create, review and comment on merge
-  requests. GitLab has no narrower merge request scope, so it can also make
-  the project's other Developer level API calls, such as issues. Project
-  access tokens may need a paid tier on gitlab.com. devc checks the token
-  when a session starts and every 5 minutes while it runs, and replaces it
-  if GitLab rejects it.
-- **GitHub**: GitHub has no API for creating personal access tokens, so the
-  credential is a GitHub App. Create one with the repository permissions
-  Contents and Pull requests set to read and write, install it on the
-  repositories, and save its private key. devc mints installation tokens
-  limited to the repository with those two permissions. They last an hour
-  and are renewed while a session runs. Pushing changes to
-  `.github/workflows` needs the Workflows permission, which is not requested.
+`devc credential` adds the credential for the host of one of the workspace's
+git remotes to the settings, after checking it against the remote's
+repository:
+
+```bash
+devc credential gitlab [--host HOST] [--token-command CMD] [--project PATTERN]...
+devc credential github [--host HOST] --create
+devc credential github [--host HOST] --app-id ID --key FILE
+```
+
+- Without `--host`, the host is that of the first remote, origin first, on a
+  known host of the forge, else the first on a host of no known forge. GitLab
+  hosts without `gitlab` in their name are only known with an entry.
+- For GitLab, `--token-command` defaults to
+  `glab config get token --host HOST`, which prints the token `glab` is
+  logged in with. devc runs the command and checks that the token has the
+  `api` scope and can read the workspace's project. `--project` adds a
+  `projects` pattern and can be repeated.
+- For GitHub, `--create` registers a new App, see below. With `--app-id`
+  and `--key`, devc checks that the App is installed on the workspace's
+  repository with the Contents and Pull requests permissions set to write.
+- A credential the file has for the host is not replaced. The directory is
+  created with mode 700 and the file written with mode 600. Other settings
+  in it are kept, its formatting is not.
+
+- **GitLab**: `token_command` prints a token with the `api` scope. devc
+  uses it to create a
+  [fine-grained personal access token](https://docs.gitlab.com/auth/tokens/fine_grained_access_tokens/)
+  of its user, which needs GitLab 19.6 or later. The token is valid for 7
+  days and replaced 2 days before it expires. On the workspace's projects it
+  can clone and push, create commits, branches and merge requests, update
+  and comment on merge requests and issues, and run, cancel and read
+  pipelines, jobs, job logs and artifacts. It cannot approve or merge merge
+  requests, play or retry jobs, delete anything or change settings, members
+  or CI variables. Outside those projects it can only read its own user,
+  look users up by username, as `glab` does for reviewers and assignees, and
+  read the GitLab version. devc checks the permissions GitLab reports for a
+  new token and revokes it if they differ from the requested ones. It
+  checks the token when a session starts and every 5 minutes while it runs,
+  and replaces it if GitLab rejects it.
+
+  Without `projects`, the token covers the workspace's project only. With
+  `projects`, a list of [`path.Match`](https://pkg.go.dev/path#Match)
+  patterns such as `group/*`, the workspace's project must match one of
+  them, and the projects of its submodules that match are covered too:
+  those in `.gitmodules` and, recursively, in submodules already checked
+  out. The container can change the workspace's git remotes and
+  `.gitmodules`, so `projects` bounds which projects it can get a token
+  for. A submodule project GitLab does not find for the credential's user is
+  left out with a warning.
+- **GitHub**: GitHub has no API for creating personal access tokens, or a
+  narrower token from the one `gh` is logged in with, so the credential is a
+  GitHub App, registered once on the account or organization owning the
+  repositories.
+
+  `devc credential github --create` registers it with GitHub's
+  [manifest flow](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest)
+  on the owner of the workspace's repository:
+
+  1. devc prints a local address, `http://127.0.0.1:PORT/...`, to open in a
+     browser on the same host, logged in to GitHub. Its page sends GitHub
+     the App's settings: no webhook, only installable on the owner, and the
+     Contents and Pull requests repository permissions set to read and
+     write. The address and the state GitHub sends back are random, so other
+     pages and local users cannot complete the registration.
+  2. Create the App on GitHub, under the suggested name or another one,
+     unique on the host. Registering an App on an organization takes an
+     organization owner or GitHub App manager.
+  3. GitHub sends the browser back to devc, which gets the App's ID and
+     private key, saves the key as `~/.config/devc/github-app-NAME.pem` with
+     mode 600 and adds the App to the settings.
+  4. devc sends the browser on to the App's
+     [install page](https://docs.github.com/en/apps/creating-github-apps/about-creating-github-apps/migrating-oauth-apps-to-github-apps)
+     with the owner chosen and the repository selected; click Install. devc
+     finds the repository's ID without logging in when the repository is
+     public, else with `gh` when it is logged in to the host. Otherwise the
+     page selects all repositories: choose "Only select repositories" and the
+     repository, or keep all of them. On GitHub Enterprise Server the browser
+     goes to the App's page instead.
+  5. devc waits until the App is installed on the repository and checks its
+     permissions there.
+
+  To register it by hand instead:
+
+  1. Open the
+     [pre-filled registration page](https://github.com/settings/apps/new?public=false&webhook_active=false&contents=write&pull_requests=write),
+     which turns the webhook off and sets the Contents and Pull requests
+     repository permissions to read and write. For an organization, replace
+     `settings/` with `organizations/ORG/settings/` in its URL. On GitHub
+     Enterprise Server, replace `github.com` with its host.
+  2. Enter a name, unique on the host, and a homepage URL, keep "Only on this
+     account" and create the App. It can then only be installed on the
+     account that registered it.
+  3. Note the App ID shown on the App's page, generate a private key, and
+     save the downloaded file with mode 600, such as
+     `~/.config/devc/github-app.pem`.
+  4. Click **Install App** and install it on the account, on all repositories
+     or only selected ones. Repositories are added to an installation on its
+     settings page. When the App is missing from a repository, devc names the
+     page to install it or add the repository on.
+
+  Then run `devc credential github --app-id ID --key FILE` in the workspace.
+
+  devc mints installation tokens limited to the workspace's repository, not
+  its submodules, with those two permissions, whatever the installation
+  covers. They last an hour and are renewed while a session runs. Pushing
+  changes to `.github/workflows` needs the Workflows permission, which is not
+  requested.
 
 In the container git uses the token through a credential helper for the
 token's host, and SSH remotes of the host are rewritten to HTTPS, as SSH keys
@@ -282,9 +406,11 @@ from `~/.config/glab-cli/config.yml`, so shells that are already open use
 renewed tokens. devc replaces both files when a token changes; settings saved
 in them in the container do not last.
 
-A replaced token is revoked once its replacement is in the container. When a
-token cannot be renewed, the container keeps the current one until it
-expires. The error is shown when a session starts and logged to
+A replaced token is revoked once its replacement is in the container, and
+GitLab project access tokens made by earlier devc versions are replaced at
+the next session. When a token cannot be renewed, the container keeps the
+current one until it expires, unless it covers a project the settings no
+longer allow. The error is shown when a session starts and logged to
 `~/.local/state/devc/devc.log` while it runs. Sessions of one workspace renew
 its tokens one at a time, so each repository has a single token. `devc rm`
 revokes the workspace's tokens.
@@ -320,7 +446,7 @@ make fmt      # gofmt -s -w .
 | `internal/container` | Container lookup and file extraction through the docker CLI |
 | `internal/share` | Files copied from the host home directory and the change watcher |
 | `internal/claude` | Claude settings overlay and claude command lines |
-| `internal/forge` | GitHub and GitLab detection, CLI installs and per-repository tokens |
+| `internal/forge` | GitHub and GitLab detection, CLI installs, per-repository tokens, credential checks and GitHub App registration |
 | `internal/clipboard` | OSC 52 filter and host clipboard writes |
 | `internal/terminal` | Pseudo-terminal sessions on Linux |
 | `internal/release` | Checksum verified release downloads |

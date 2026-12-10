@@ -16,8 +16,10 @@
 - `internal/project`: workspace lifecycle, provisioning and sessions
 - `internal/container`: container lookup and file extraction
 - `internal/share`: shared home directory files and the change watcher
-- `internal/claude`: Claude settings overlay and command lines
-- `internal/forge`: forge detection, gh/glab installs, per-repository tokens
+- `internal/claude`: Claude settings overlay, command lines and the
+  session state volume
+- `internal/forge`: forge detection, gh/glab installs, per-repository tokens,
+  credential checks and GitHub App registration
 - `internal/clipboard`: OSC 52 filter and host clipboard relay
 - `internal/terminal`: pseudo-terminal sessions on Linux
 - `internal/release`: checksum verified release downloads
@@ -46,6 +48,9 @@
   validated lines; the container never gets access to it
 - Credentials that create tokens stay on the host; only per-repository
   tokens are copied into the container
+- `scratch/` is ignored by git, the go command and every `make` target;
+  never mention or derive names from anything under it in code, tests,
+  comments or docs
 - Errors to stderr prefixed `devc:`, normal output to stdout
 - Shell scripts are files under `internal/assets/files`, embedded with
   `go:embed`, and follow the Google shell style guide: bash, `function`
