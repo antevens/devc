@@ -52,6 +52,9 @@ type GitHub struct {
 	Host           string `json:"host"`
 	AppID          string `json:"app_id"`
 	PrivateKeyFile string `json:"private_key_file"`
+	// User is the GitHub login devc review lists review requests for. When
+	// unset, it is the App's owner if that is a user.
+	User string `json:"user,omitempty"`
 }
 
 // Path returns the path of the devc settings file.

@@ -55,6 +55,8 @@ devc init          Copy the shared config into .devcontainer/ to customise it
 devc credential gitlab|github [options]
                    Add the credential repository tokens are created with for a
                    host of the workspace's git remotes, see devc help credential
+devc review [ID]   List the open pull and merge requests requesting your review, or
+                   review the one of ID, #N on GitHub or !N on GitLab, in claude
 devc ls            List all devcontainers with their IDs and names
 
 devc --no-history <command>
@@ -415,6 +417,43 @@ longer allow. The error is shown when a session starts and logged to
 its tokens one at a time, so each repository has a single token. `devc rm`
 revokes the workspace's tokens.
 
+## Reviews
+
+`devc review` lists the open pull requests and merge requests of the
+workspace's repositories that request your review, on each host of its git
+remotes with a credential, see [GitHub and GitLab](#github-and-gitlab):
+
+- On GitHub, those with you among the requested reviewers, until you submit
+  a review. GitHub App tokens do not identify a person, so you are the
+  `user` of the host's `github` entry or, without it, the App's owner when
+  that is a user. Review requests for teams are not listed.
+- On GitLab, those with the credential's user among the reviewers.
+
+Titles and other text from the forge are printed without control
+characters, so they cannot drive the terminal.
+
+`devc review ID` reviews one in claude in the devcontainer: `#N` for a
+GitHub pull request, `!N` for a GitLab merge request, or `N` when the
+workspace has a credential for one forge only. The session's ID is derived
+from the host, repository and number, so `devc review ID` resumes the
+earlier review session when the workspace's Claude session volume has it,
+and starts one otherwise. The session is named `<workspace> review ID`.
+
+One devc process at a time runs a review session: `devc review ID` holds a
+lock on it in `~/.local/state/devc/reviews` while it runs, so the same review
+started in a second terminal fails instead of writing to the same session.
+Reviews of other pull or merge requests, and `devc claude` sessions, run
+alongside it. The lock does not cover a session resumed from the Claude apps
+with Remote Control. `devc rm` removes the locks with the workspace's Claude
+session volume.
+
+The first prompt names the pull or merge request, its branches and head
+commit, and how to read it with `gh` or `glab` and `git fetch` without
+changing the working tree. Its title, description, comments and code are
+written by others, so the session reads them as data instead of receiving
+them as your instructions. claude is asked not to push, approve, merge or
+post anything unless you ask, which the container's token would allow.
+
 ## Claude apps
 
 `devc remote` runs `claude remote-control` named after the workspace, so new
@@ -442,11 +481,11 @@ make fmt      # gofmt -s -w .
 | Path | Contents |
 | --- | --- |
 | `cmd/devc` | Command line entry point and bash completion |
-| `internal/project` | Workspace lifecycle: devcontainer CLI calls, provisioning, sessions |
+| `internal/project` | Workspace lifecycle: devcontainer CLI calls, provisioning, sessions and reviews |
 | `internal/container` | Container lookup and file extraction through the docker CLI |
 | `internal/share` | Files copied from the host home directory and the change watcher |
 | `internal/claude` | Claude settings overlay and claude command lines |
-| `internal/forge` | GitHub and GitLab detection, CLI installs, per-repository tokens, credential checks and GitHub App registration |
+| `internal/forge` | GitHub and GitLab detection, CLI installs, per-repository tokens, credential checks, GitHub App registration and pull and merge requests |
 | `internal/clipboard` | OSC 52 filter and host clipboard writes |
 | `internal/terminal` | Pseudo-terminal sessions on Linux |
 | `internal/release` | Checksum verified release downloads |

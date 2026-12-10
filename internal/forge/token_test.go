@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -106,6 +107,10 @@ type fakeGitlab struct {
 	extra string
 	// scopes are reported for the credential "admin", api when nil.
 	scopes []string
+	// mergeRequests are the merge requests of group/repo, and mrQueries the
+	// queries listing them.
+	mergeRequests []map[string]any
+	mrQueries     []url.Values
 }
 
 func (g *fakeGitlab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -134,6 +139,17 @@ func (g *fakeGitlab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			scopes = []string{"api"}
 		}
 		json.NewEncoder(w).Encode(map[string]any{"id": 1, "scopes": scopes, "active": true})
+	case r.Method == http.MethodGet && path == "/api/v4/projects/group%2Frepo/merge_requests" && !admin:
+		g.mrQueries = append(g.mrQueries, r.URL.Query())
+		json.NewEncoder(w).Encode(g.mergeRequests)
+	case r.Method == http.MethodGet && strings.HasPrefix(path, "/api/v4/projects/group%2Frepo/merge_requests/") && !admin:
+		for _, mr := range g.mergeRequests {
+			if fmt.Sprint(mr["iid"]) == strings.TrimPrefix(path, "/api/v4/projects/group%2Frepo/merge_requests/") {
+				json.NewEncoder(w).Encode(mr)
+				return
+			}
+		}
+		http.Error(w, "404 Not found", http.StatusNotFound)
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/api/v4/projects/") && admin:
 		id, ok := g.projects[r.URL.Path[len("/api/v4/projects/"):]]
 		if !ok {

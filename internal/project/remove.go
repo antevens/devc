@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strings"
 
@@ -32,9 +33,9 @@ func Stop(ctx context.Context, targets []container.Summary, out io.Writer) error
 
 // Remove removes the devcontainers, the other containers and networks of
 // their Docker Compose projects, then revokes the per-repository tokens of
-// their workspaces and removes the Claude state volumes of the workspaces
-// left without a devcontainer. Removed containers, networks and volumes are
-// reported to out.
+// their workspaces and removes the Claude state volumes, with their review
+// session locks, of the workspaces left without a devcontainer. Removed
+// containers, networks and volumes are reported to out.
 func Remove(ctx context.Context, home string, s config.Settings, targets []container.Summary, out io.Writer) error {
 	all, err := withProjects(targets, true)
 	if err != nil {
@@ -54,15 +55,15 @@ func Remove(ctx context.Context, home string, s config.Settings, targets []conta
 		if !done["workspace:"+t.Workspace] {
 			done["workspace:"+t.Workspace] = true
 			errs = append(errs, forge.NewClient(s, home, t.Workspace).RevokeAll(ctx))
-			errs = append(errs, removeVolumes(ctx, out, t.Workspace))
+			errs = append(errs, removeVolumes(ctx, out, home, t.Workspace))
 		}
 	}
 	return errors.Join(errs...)
 }
 
-// removeVolumes removes the workspace's Claude state volumes once it has no
-// devcontainer left.
-func removeVolumes(ctx context.Context, out io.Writer, workspace string) error {
+// removeVolumes removes the workspace's Claude state volumes and their
+// review session locks once it has no devcontainer left.
+func removeVolumes(ctx context.Context, out io.Writer, home, workspace string) error {
 	left, err := container.List(workspace, true)
 	if err != nil || len(left) > 0 {
 		return err
@@ -74,10 +75,12 @@ func removeVolumes(ctx context.Context, out io.Writer, workspace string) error {
 	if err := run(ctx, append([]string{"volume", "rm"}, volumes...)...); err != nil {
 		return err
 	}
+	var errs []error
 	for _, v := range volumes {
 		fmt.Fprintf(out, "Removed volume %s\n", v)
+		errs = append(errs, os.RemoveAll(reviewLocks(home, v)))
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // withProjects returns the targets and the other containers of their Docker

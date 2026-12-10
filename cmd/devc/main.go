@@ -44,6 +44,10 @@ Commands:
   credential gitlab|github [options]
               Add the credential devc creates repository tokens with for a
               host of the workspace's git remotes, see devc help credential
+  review [ID] List the open pull and merge requests of the workspace's
+              repositories that request your review or, with an ID, #N on
+              GitHub or !N on GitLab, review that one in claude, resuming its
+              earlier review session
   ls          List all devcontainers
   completion  Print the bash completion script, load with:
               source <(devc completion bash)
@@ -78,7 +82,7 @@ repositories, see devc help credential.
 `
 
 // commands lists the devc commands.
-var commands = []string{"up", "start", "shell", "claude", "remote", "update", "rebuild", "stop", "down", "rm", "init", "credential", "ls", "completion", "help"}
+var commands = []string{"up", "start", "shell", "claude", "remote", "update", "rebuild", "stop", "down", "rm", "init", "credential", "review", "ls", "completion", "help"}
 
 func main() {
 	// devc runs as the devcontainer CLI's docker to replace bind mounts of
@@ -169,6 +173,8 @@ options:
 			return 0
 		}
 		return report(project.Stop(ctx, targets, os.Stdout))
+	case "review":
+		return report(review(ctx, p, args, os.Stdout))
 	case "init":
 		if err := p.ConfigCopy().Init(); err != nil {
 			return report(err)
