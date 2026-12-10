@@ -61,10 +61,14 @@ GitHub:
   host, logged in to GitHub, which sends GitHub the App's settings: no
   webhook, only installable on the owner, and the Contents and Pull requests
   repository permissions set to read and write. Once the App is created on
-  GitHub, devc saves its private key in ~/.config/devc with mode 600 and adds
-  the App to the settings. It then waits until the App is installed on the
-  repository: install it from the link shown, on all repositories or only
-  selected ones.
+  GitHub, devc saves its private key in ~/.config/devc with mode 600, adds
+  the App to the settings, and sends the browser on to the App's install
+  page with the repository selected, where Install completes the setup.
+  devc finds the repository without logging in when it is public, else with
+  gh when gh is logged in to the host; otherwise select the repository on
+  the install page. On GitHub Enterprise Server the browser goes to the
+  App's page instead. devc waits until the App is installed on the
+  repository.
 
   To register the App by hand instead:
 
@@ -227,22 +231,27 @@ const installCheckInterval = 5 * time.Second
 
 // createGitHubApp registers a GitHub App on the owner of the forge's
 // repository, saves its private key, adds it to the settings and waits
-// until it is installed on the repository.
+// until it is installed on the repository. The browser is sent to the
+// App's install page with the repository selected when its ID is found.
 func createGitHubApp(ctx context.Context, fc *forge.Client, f forge.Forge, home string, out io.Writer) error {
 	owner, _, _ := strings.Cut(f.Project, "/")
-	organization, err := fc.IsOrganization(ctx, f.Host, owner)
+	account, err := fc.LookupAccount(ctx, f.Host, owner)
 	if err != nil {
 		return err
 	}
-	registered, err := fc.RegisterGitHubApp(ctx, f.Host, owner, organization, out)
+	repositoryID, err := fc.RepositoryID(ctx, f)
 	if err != nil {
+		fmt.Fprintf(os.Stderr, "devc: %v; select %s on the install page\n", err, f.Project)
+	}
+	registered, err := fc.RegisterGitHubApp(ctx, f.Host, account, repositoryID, out)
+	if registered == nil {
 		return err
 	}
-	keyFile, err := config.WriteKey(home, "github-app-"+registered.Slug+".pem", []byte(registered.PEM))
-	if err != nil {
-		return fmt.Errorf("save the private key of GitHub App %s, generate a new one on its settings page: %w", registered.HTMLURL, err)
+	keyFile, keyErr := config.WriteKey(home, "github-app-"+registered.Slug+".pem", []byte(registered.PEM))
+	if keyErr != nil {
+		return errors.Join(err, fmt.Errorf("save the private key of GitHub App %s, generate a new one on its settings page: %w", registered.HTMLURL, keyErr))
 	}
-	if err := registered.Check(owner); err != nil {
+	if err != nil {
 		return fmt.Errorf("%w; its private key is in %s", err, keyFile)
 	}
 	app := config.GitHub{Host: f.Host, AppID: strconv.Itoa(registered.ID), PrivateKeyFile: keyFile}
@@ -250,7 +259,7 @@ func createGitHubApp(ctx context.Context, fc *forge.Client, f forge.Forge, home 
 		return fmt.Errorf("%w; the private key of GitHub App %s is in %s", err, registered.HTMLURL, keyFile)
 	}
 	fmt.Fprintf(out, "Added GitHub App %s to %s, with its private key in %s\n", registered.Slug, config.Path(home), keyFile)
-	fmt.Fprintf(out, "Waiting for it to be installed on %s; install it from %s\n", f.Project, registered.HTMLURL)
+	fmt.Fprintf(out, "Waiting for it to be installed on %s, from %s\n", f.Project, registered.InstallURL)
 	if err := fc.WaitForInstallation(ctx, f, app, installCheckInterval); err != nil {
 		return err
 	}

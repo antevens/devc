@@ -361,8 +361,16 @@ devc credential github [--host HOST] --app-id ID --key FILE
   3. GitHub sends the browser back to devc, which gets the App's ID and
      private key, saves the key as `~/.config/devc/github-app-NAME.pem` with
      mode 600 and adds the App to the settings.
-  4. devc waits until the App is installed on the repository. Install it from
-     the link shown, on all repositories or only selected ones.
+  4. devc sends the browser on to the App's
+     [install page](https://docs.github.com/en/apps/creating-github-apps/about-creating-github-apps/migrating-oauth-apps-to-github-apps)
+     with the owner chosen and the repository selected; click Install. devc
+     finds the repository's ID without logging in when the repository is
+     public, else with `gh` when it is logged in to the host. Otherwise the
+     page selects all repositories: choose "Only select repositories" and the
+     repository, or keep all of them. On GitHub Enterprise Server the browser
+     goes to the App's page instead.
+  5. devc waits until the App is installed on the repository and checks its
+     permissions there.
 
   To register it by hand instead:
 
