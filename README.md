@@ -11,27 +11,75 @@ the project's.
 
 ## Requirements
 
+### Running devc
+
 - Docker
-- The [devcontainer CLI](https://github.com/devcontainers/cli):
-  `npm install -g @devcontainers/cli`
-- `xclip`, `xsel` or `wl-clipboard` on the host to copy from containers to
-  the clipboard
-- Optional, Linux: [sysbox](https://github.com/nestybox/sysbox), to run
-  docker-in-docker and kind without host privileges
-- Go 1.26 to build
-- shellcheck for `make lint`
+- The [devcontainer CLI](https://github.com/devcontainers/cli), which needs
+  Node.js: `npm install -g @devcontainers/cli`
+- git
+
+Optional:
+
+- `xclip`, `xsel` or `wl-clipboard`, to copy from containers to the
+  clipboard, see [Clipboard](#clipboard)
+- Linux: [sysbox](https://github.com/nestybox/sysbox), to run
+  docker-in-docker and kind without host privileges, see [Sysbox](#sysbox)
+- [glab](https://gitlab.com/gitlab-org/cli), for the default token command
+  of `devc credential gitlab`; any command printing a token with the `api`
+  scope can replace it
+- [gh](https://cli.github.com), for `devc credential github --create` to
+  select a private repository on the App's install page; without it, select
+  the repository there yourself
+- A browser on the same host, for `devc credential github --create`
+
+gh and glab are optional on the host only: devc installs them in containers
+from their release archives, verified against their published checksums,
+and creates tokens and lists reviews with the GitHub and GitLab APIs.
+
+### Building devc
+
+Only for `go install` or a checkout:
+
+- Go 1.26
+- git and make, for `make`
+- shellcheck, for `make` and `make lint`; staticcheck is run with `go run`,
+  which downloads it
 
 ## Install
 
-```sh
-go install github.com/antevens/devc/cmd/devc@latest
-source <(devc completion bash)  # add to ~/.bashrc
+Download the latest [release](https://github.com/antevens/devc/releases) for
+your platform, check it against the release's checksums and install it to
+`~/.local/bin`:
+
+```bash
+version="$(curl -fsSLo /dev/null -w '%{url_effective}' https://github.com/antevens/devc/releases/latest)"
+version="${version##*/}"
+platform=linux_amd64  # or linux_arm64, darwin_amd64, darwin_arm64
+archive="devc_${version}_${platform}"
+base="https://github.com/antevens/devc/releases/download/${version}"
+curl -fsSLO "${base}/${archive}.tar.gz" -O "${base}/checksums.txt"
+grep " ${archive}.tar.gz\$" checksums.txt | sha256sum --check  # macOS: shasum -a 256 --check
+tar -xzf "${archive}.tar.gz"
+mkdir -p ~/.local/bin
+install -m 0755 "${archive}/devc" ~/.local/bin/devc
 ```
 
-Or from a checkout, to `~/.local/bin`:
+Or build the newest commit of the main branch with Go:
 
-```sh
+```bash
+go install github.com/antevens/devc/cmd/devc@latest
+```
+
+Or build a checkout and install it to `~/.local/bin`:
+
+```bash
 make install
+```
+
+Then load the bash completion, and add the line to `~/.bashrc`:
+
+```bash
+source <(devc completion bash)
 ```
 
 ## Usage
