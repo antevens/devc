@@ -99,7 +99,7 @@ func TestGitHubReviewRequests(t *testing.T) {
 	}
 	fc, f := githubReviewClient(t, g, "")
 
-	changes, err := fc.ReviewRequests(context.Background(), f)
+	changes, err := fc.ReviewRequests(context.Background(), f, ignore)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,11 +115,11 @@ func TestGitHubReviewRequests(t *testing.T) {
 		t.Errorf("pages = %v", g.pages)
 	}
 
-	change, err := fc.Change(context.Background(), f, 120)
+	change, err := fc.Change(context.Background(), f, 120, ignore)
 	if err != nil || change.Title != "requested later" || !change.Draft {
 		t.Errorf("Change(120) = %+v, %v", change, err)
 	}
-	if _, err := fc.Change(context.Background(), f, 999); err == nil || err.Error() != "owner/repo has no #999" {
+	if _, err := fc.Change(context.Background(), f, 999, ignore); err == nil || err.Error() != "owner/repo has no #999" {
 		t.Errorf("Change(999): %v", err)
 	}
 }
@@ -127,11 +127,11 @@ func TestGitHubReviewRequests(t *testing.T) {
 func TestGitHubReviewUser(t *testing.T) {
 	g := &fakeGitHubPulls{ownerType: "Organization", pulls: []map[string]any{githubPullJSON(3, "for carol", "carol")}}
 	fc, f := githubReviewClient(t, g, "")
-	if _, err := fc.ReviewRequests(context.Background(), f); err == nil || !strings.Contains(err.Error(), "set user in the github entry") {
+	if _, err := fc.ReviewRequests(context.Background(), f, ignore); err == nil || !strings.Contains(err.Error(), "set user in the github entry") {
 		t.Errorf("App of an organization without user: %v", err)
 	}
 	fc, f = githubReviewClient(t, g, "carol")
-	if changes, err := fc.ReviewRequests(context.Background(), f); err != nil || len(changes) != 1 || changes[0].Number != 3 {
+	if changes, err := fc.ReviewRequests(context.Background(), f, ignore); err != nil || len(changes) != 1 || changes[0].Number != 3 {
 		t.Errorf("configured user: %+v, %v", changes, err)
 	}
 }
@@ -144,7 +144,7 @@ func TestGitLabReviewRequests(t *testing.T) {
 	}
 	g.set(func() { g.mergeRequests = []map[string]any{mr} })
 
-	changes, err := fc.ReviewRequests(context.Background(), f)
+	changes, err := fc.ReviewRequests(context.Background(), f, ignore)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,10 +159,10 @@ func TestGitLabReviewRequests(t *testing.T) {
 		}
 	})
 
-	if change, err := fc.Change(context.Background(), f, 12); err != nil || change.Source != "fix" {
+	if change, err := fc.Change(context.Background(), f, 12, ignore); err != nil || change.Source != "fix" {
 		t.Errorf("Change(12) = %+v, %v", change, err)
 	}
-	if _, err := fc.Change(context.Background(), f, 13); err == nil || err.Error() != "group/repo has no !13" {
+	if _, err := fc.Change(context.Background(), f, 13, ignore); err == nil || err.Error() != "group/repo has no !13" {
 		t.Errorf("Change(13): %v", err)
 	}
 }
@@ -171,7 +171,7 @@ func TestReviewWithoutCredential(t *testing.T) {
 	fc := NewClient(config.Settings{}, t.TempDir(), "/src/repo")
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	for _, f := range []Forge{{Kind: GitHub, Host: "github.com", Project: "o/r"}, {Kind: GitLab, Host: "gitlab.com", Project: "g/r"}} {
-		if _, err := fc.ReviewRequests(context.Background(), f); err == nil || !strings.Contains(err.Error(), "no credential for") {
+		if _, err := fc.ReviewRequests(context.Background(), f, ignore); err == nil || !strings.Contains(err.Error(), "no credential for") {
 			t.Errorf("%s: %v", f.Host, err)
 		}
 	}

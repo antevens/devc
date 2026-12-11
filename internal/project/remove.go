@@ -35,7 +35,8 @@ func Stop(ctx context.Context, targets []container.Summary, out io.Writer) error
 // their Docker Compose projects, then revokes the per-repository tokens of
 // their workspaces and removes the Claude state volumes, with their review
 // session locks, of the workspaces left without a devcontainer. Removed
-// containers, networks and volumes are reported to out.
+// containers, networks and volumes are reported to out, revoked tokens to
+// stderr.
 func Remove(ctx context.Context, home string, s config.Settings, targets []container.Summary, out io.Writer) error {
 	all, err := withProjects(targets, true)
 	if err != nil {
@@ -54,7 +55,7 @@ func Remove(ctx context.Context, home string, s config.Settings, targets []conta
 		}
 		if !done["workspace:"+t.Workspace] {
 			done["workspace:"+t.Workspace] = true
-			errs = append(errs, forge.NewClient(s, home, t.Workspace).RevokeAll(ctx))
+			errs = append(errs, forge.NewClient(s, home, t.Workspace).RevokeAll(ctx, notice))
 			errs = append(errs, removeVolumes(ctx, out, home, t.Workspace))
 		}
 	}

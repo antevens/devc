@@ -19,18 +19,20 @@ const renewInterval = 5 * time.Minute
 
 // Install gets a token for each forge with a project and installs them in
 // the container with the git credential helper, the git config and the gh
-// and glab configs using them, then revokes the tokens they replace.
-func (fc *Client) Install(ctx context.Context, c *container.Container, forges []Forge) error {
-	return fc.update(ctx, c, forges, true)
+// and glab configs using them, then revokes the tokens they replace. Each
+// token created or revoked is described to notify.
+func (fc *Client) Install(ctx context.Context, c *container.Container, forges []Forge, notify func(string)) error {
+	return fc.update(ctx, c, forges, true, notify)
 }
 
 // Renew installs renewed tokens every renewInterval until ctx is done. It
 // returns at once when no forge has a project and a configured credential.
-// Errors are logged.
+// Tokens created or revoked and errors are logged.
 func (fc *Client) Renew(ctx context.Context, c *container.Container, forges []Forge, log *slog.Logger) {
 	if !fc.configured(forges) {
 		return
 	}
+	notify := func(msg string) { log.Info(msg) }
 	ticker := time.NewTicker(renewInterval)
 	defer ticker.Stop()
 	for {
@@ -38,7 +40,7 @@ func (fc *Client) Renew(ctx context.Context, c *container.Container, forges []Fo
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := fc.update(ctx, c, forges, false); err != nil {
+			if err := fc.update(ctx, c, forges, false, notify); err != nil {
 				log.Warn("renew tokens", "err", err)
 			}
 		}
@@ -47,15 +49,16 @@ func (fc *Client) Renew(ctx context.Context, c *container.Container, forges []Fo
 
 // update gets the tokens and installs them in the container, unless force is
 // false and they are the tokens last installed there. Once the container
-// has the tokens, the tokens they replaced are revoked.
-func (fc *Client) update(ctx context.Context, c *container.Container, forges []Forge, force bool) error {
+// has the tokens, the tokens they replaced are revoked. Each token created
+// or revoked is described to notify.
+func (fc *Client) update(ctx context.Context, c *container.Container, forges []Forge, force bool, notify func(string)) error {
 	unlock, err := fc.lock()
 	if err != nil {
 		return err
 	}
 	defer unlock()
 
-	tokens, err := fc.tokens(ctx, forges)
+	tokens, err := fc.tokens(ctx, forges, notify)
 	errs := []error{err}
 	fc.mu.Lock()
 	defer fc.mu.Unlock()
@@ -71,7 +74,7 @@ func (fc *Client) update(ctx context.Context, c *container.Container, forges []F
 	}
 	for _, f := range forges {
 		if f.Project != "" {
-			errs = append(errs, fc.revokeRetired(ctx, f))
+			errs = append(errs, fc.revokeRetired(ctx, f, notify))
 		}
 	}
 	return errors.Join(errs...)
@@ -82,10 +85,10 @@ func sameToken(a, b *Token) bool {
 }
 
 // tokens returns a token for each forge with a project and a credential for
-// its host. When getting a token fails, the cached token is used until it
-// expires, unless it covers a repository the token is no longer requested
-// for.
-func (fc *Client) tokens(ctx context.Context, forges []Forge) ([]*Token, error) {
+// its host, describing each new one to notify. When getting a token fails,
+// the cached token is used until it expires, unless it covers a repository
+// the token is no longer requested for.
+func (fc *Client) tokens(ctx context.Context, forges []Forge, notify func(string)) ([]*Token, error) {
 	var tokens []*Token
 	var errs []error
 	for _, f := range forges {
@@ -97,7 +100,7 @@ func (fc *Client) tokens(ctx context.Context, forges []Forge) ([]*Token, error) 
 			errs = append(errs, err)
 			continue
 		}
-		tok, err := fc.get(ctx, f, projects)
+		tok, err := fc.get(ctx, f, projects, notify)
 		if err != nil {
 			errs = append(errs, err)
 			if tok == nil {

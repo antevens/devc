@@ -35,6 +35,7 @@ func (p *Project) reviewForges() ([]forge.Forge, error) {
 // workspace's repositories, on the hosts of its git remotes with a
 // credential, that request the review of the credential's user. The
 // changes found are returned with the errors of the hosts that failed.
+// Tokens created for the requests are reported to stderr.
 func (p *Project) ReviewRequests(ctx context.Context) ([]forge.Change, error) {
 	forges, err := p.reviewForges()
 	if err != nil {
@@ -43,7 +44,7 @@ func (p *Project) ReviewRequests(ctx context.Context) ([]forge.Change, error) {
 	var changes []forge.Change
 	var errs []error
 	for _, f := range forges {
-		found, err := p.forges.ReviewRequests(ctx, f)
+		found, err := p.forges.ReviewRequests(ctx, f, notice)
 		changes = append(changes, found...)
 		errs = append(errs, err)
 	}
@@ -52,7 +53,8 @@ func (p *Project) ReviewRequests(ctx context.Context) ([]forge.Change, error) {
 
 // Change returns the pull or merge request of ref: #N for a GitHub pull
 // request, !N for a GitLab merge request, or N when the workspace has a
-// credential for one forge only.
+// credential for one forge only. A token created for the request is
+// reported to stderr.
 func (p *Project) Change(ctx context.Context, ref string) (*forge.Change, error) {
 	kind, number, err := parseRef(ref)
 	if err != nil {
@@ -75,7 +77,7 @@ func (p *Project) Change(ctx context.Context, ref string) (*forge.Change, error)
 		return nil, fmt.Errorf("%s has remotes on %s and %s; use #%d for a GitHub pull request or !%d for a GitLab merge request",
 			p.Workspace, matching[0].Host, matching[1].Host, number, number)
 	}
-	return p.forges.Change(ctx, matching[0], number)
+	return p.forges.Change(ctx, matching[0], number, notice)
 }
 
 // parseRef parses a change reference: #N on GitHub, !N on GitLab, or N on

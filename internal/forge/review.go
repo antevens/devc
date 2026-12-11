@@ -40,16 +40,16 @@ func (c *Change) Ref() string {
 const pageSize = 100
 
 // Token returns a token for the forge's repositories, the cached one while
-// it is valid. A token that leaves out submodule projects GitLab could not
-// find is returned without error; installing it in a container reports
-// them.
-func (fc *Client) Token(ctx context.Context, f Forge) (*Token, error) {
+// it is valid, describing a new one to notify. A token that leaves out
+// submodule projects GitLab could not find is returned without error;
+// installing it in a container reports them.
+func (fc *Client) Token(ctx context.Context, f Forge, notify func(string)) (*Token, error) {
 	unlock, err := fc.lock()
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
-	tokens, err := fc.tokens(ctx, []Forge{f})
+	tokens, err := fc.tokens(ctx, []Forge{f}, notify)
 	if len(tokens) == 0 {
 		if err == nil {
 			err = fmt.Errorf("no credential for %s, see devc help credential", f.Host)
@@ -62,9 +62,10 @@ func (fc *Client) Token(ctx context.Context, f Forge) (*Token, error) {
 // ReviewRequests returns the open changes of the forge's repository that
 // request the review of its user: on GitHub the user configured for the
 // App, else the App's owner when it is a user, and on GitLab the
-// credential's user.
-func (fc *Client) ReviewRequests(ctx context.Context, f Forge) ([]Change, error) {
-	tok, err := fc.Token(ctx, f)
+// credential's user. A token created for the requests is described to
+// notify.
+func (fc *Client) ReviewRequests(ctx context.Context, f Forge, notify func(string)) ([]Change, error) {
+	tok, err := fc.Token(ctx, f, notify)
 	if err != nil {
 		return nil, err
 	}
@@ -81,9 +82,10 @@ func (fc *Client) ReviewRequests(ctx context.Context, f Forge) ([]Change, error)
 	return nil, fmt.Errorf("unknown forge %s", f.Kind)
 }
 
-// Change returns the change of the forge's repository with the number.
-func (fc *Client) Change(ctx context.Context, f Forge, number int) (*Change, error) {
-	tok, err := fc.Token(ctx, f)
+// Change returns the change of the forge's repository with the number. A
+// token created for the request is described to notify.
+func (fc *Client) Change(ctx context.Context, f Forge, number int, notify func(string)) (*Change, error) {
+	tok, err := fc.Token(ctx, f, notify)
 	if err != nil {
 		return nil, err
 	}

@@ -251,7 +251,7 @@ func (fc *Client) gitlabToken(ctx context.Context, f Forge, projects []string) (
 	tok := &Token{Kind: GitLab, Host: f.Host, Project: f.Project, Projects: projects, Personal: true, ID: created.ID, Token: created.Token}
 	if !grantsRequested(scopes, created.GranularScopes) {
 		err := fmt.Errorf("GitLab reported other permissions than requested for %s token %d", f.Host, created.ID)
-		if revokeErr := fc.revokeGitlabToken(ctx, tok, credential); revokeErr != nil {
+		if _, revokeErr := fc.revokeGitlabToken(ctx, tok, credential); revokeErr != nil {
 			return nil, fmt.Errorf("%w, and revoking it failed: %w", err, revokeErr)
 		}
 		return nil, fmt.Errorf("%w; revoked it", err)
@@ -264,39 +264,44 @@ func (fc *Client) gitlabToken(ctx context.Context, f Forge, projects []string) (
 	return tok, missing
 }
 
-// revokeGitlab revokes a GitLab token using the host credential.
-func (fc *Client) revokeGitlab(ctx context.Context, tok *Token) error {
+// revokeGitlab revokes a GitLab token using the host credential, see
+// revokeGitlabToken. Expired personal access tokens are treated as revoked.
+func (fc *Client) revokeGitlab(ctx context.Context, tok *Token) (bool, error) {
 	if tok.Personal && !time.Now().Before(tok.Expires) {
-		return nil
+		return false, nil
 	}
 	credential, err := fc.gitlabCredential(ctx, tok.Host)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if credential == "" {
-		return fmt.Errorf("no gitlab credential configured for %s", tok.Host)
+		return false, fmt.Errorf("no gitlab credential configured for %s", tok.Host)
 	}
 	return fc.revokeGitlabToken(ctx, tok, credential)
 }
 
 // revokeGitlabToken revokes a personal access token, or a project access
-// token cached by an earlier devc version, with credential. Tokens GitLab no
-// longer has or reports inactive are treated as revoked.
-func (fc *Client) revokeGitlabToken(ctx context.Context, tok *Token, credential string) error {
+// token cached by an earlier devc version, with credential, and reports
+// whether GitLab revoked it. Tokens GitLab no longer has or reports inactive
+// are treated as revoked.
+func (fc *Client) revokeGitlabToken(ctx context.Context, tok *Token, credential string) (bool, error) {
 	auth := map[string]string{"PRIVATE-TOKEN": credential}
 	endpoint := fmt.Sprintf("%s/personal_access_tokens/%d", gitlabAPI(tok.Host), tok.ID)
 	if !tok.Personal {
 		endpoint = fmt.Sprintf("%s/projects/%s/access_tokens/%d", gitlabAPI(tok.Host), url.PathEscape(tok.Project), tok.ID)
 	}
 	err := fc.call(ctx, http.MethodDelete, endpoint, auth, nil, nil)
-	if err == nil || hasStatus(err, http.StatusNotFound) {
-		return nil
+	if err == nil {
+		return true, nil
+	}
+	if hasStatus(err, http.StatusNotFound) {
+		return false, nil
 	}
 	var state struct {
 		Active bool `json:"active"`
 	}
 	if fc.call(ctx, http.MethodGet, endpoint, auth, nil, &state) == nil && !state.Active {
-		return nil
+		return false, nil
 	}
-	return err
+	return false, err
 }

@@ -96,6 +96,24 @@ func (f Forge) HasCredential(s config.Settings) bool {
 	return false
 }
 
+// ExcludedSubmodules returns the submodule projects that a GitLab token for
+// the forge leaves out because they match none of the projects configured
+// for its host. It returns nil when the forge is not on GitLab, has no
+// project or credential, or its project matches none of the projects.
+func (f Forge) ExcludedSubmodules(s config.Settings) []string {
+	c := s.GitLabFor(f.Host)
+	if f.Kind != GitLab || f.Project == "" || c == nil || !c.Allows(f.Project) {
+		return nil
+	}
+	var excluded []string
+	for _, p := range f.Submodules {
+		if !c.Allows(p) {
+			excluded = append(excluded, p)
+		}
+	}
+	return excluded
+}
+
 // Remote returns a forge of the kind for one of the workspace's git
 // remotes, origin first, on host or, when host is empty, on any host: the
 // first remote on a host of the kind, else the first on a host of no known
@@ -265,7 +283,7 @@ type remote struct {
 }
 
 // parseRemote parses HTTPS, ssh:// and scp-like [user@]host:path remote
-// URLs. It rejects hosts validHost rejects.
+// URLs. It rejects hosts validHost and paths validPath rejects.
 func parseRemote(raw string) (remote, bool) {
 	var r remote
 	if !strings.Contains(raw, "://") {
@@ -290,10 +308,27 @@ func parseRemote(raw string) (remote, bool) {
 		r.host, r.path = u.Hostname(), u.Path
 	}
 	r.path = strings.TrimSuffix(strings.Trim(r.path, "/"), ".git")
-	if r.path == "" || !validHost(r.host) {
+	if !validHost(r.host) || !validPath(r.path) {
 		return r, false
 	}
 	return r, true
+}
+
+// validPath reports whether path is a GitHub or GitLab repository path:
+// slash separated names of letters, digits, dots, hyphens and underscores,
+// other than . and .., so that it can be printed and quoted as is.
+func validPath(path string) bool {
+	for name := range strings.SplitSeq(path, "/") {
+		if name == "" || name == "." || name == ".." {
+			return false
+		}
+		for i := range len(name) {
+			if c := name[i]; !isAlphanumeric(c) && c != '.' && c != '-' && c != '_' {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // validHost reports whether host starts with a letter or digit and has only

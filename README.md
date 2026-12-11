@@ -339,7 +339,9 @@ container a token limited to the workspace's repositories. The credential
 that creates these tokens is only used on the host and is never copied into
 the container. When a session starts, and on `devc up`, devc names each
 repository of the workspace's git remotes that gets no token for lack of a
-credential.
+credential, and each submodule project a GitLab token leaves out because
+it matches none of the credential's `projects` patterns, with the
+`devc credential` command adding patterns for their groups.
 
 `devc credential` adds the credential for the host of one of the workspace's
 git remotes to the settings, after checking it against the remote's
@@ -388,15 +390,21 @@ devc credential github [--host HOST] --app-id ID --key FILE
   checks the token when a session starts and every 5 minutes while it runs,
   and replaces it if GitLab rejects it.
 
-  Without `projects`, the token covers the workspace's project only. With
-  `projects`, a list of [`path.Match`](https://pkg.go.dev/path#Match)
-  patterns such as `group/*`, the workspace's project must match one of
-  them, and the projects of its submodules that match are covered too:
-  those in `.gitmodules` and, recursively, in submodules already checked
-  out. The container can change the workspace's git remotes and
-  `.gitmodules`, so `projects` bounds which projects it can get a token
-  for. A submodule project GitLab does not find for the credential's user is
+  The token covers the workspace's project and the projects of its
+  submodules on the same host: those in `.gitmodules` and, recursively, in
+  submodules already checked out. With `projects`, a list of
+  [`path.Match`](https://pkg.go.dev/path#Match) patterns such as `group/*`,
+  the workspace's project must match one of them, and only the submodule
+  projects that match are covered. `*` does not match `/`, so `group/*`
+  leaves out `group/sub/repo`. The container can change the workspace's git
+  remotes and `.gitmodules`, so `projects` bounds which projects it can get
+  a token for; without it, that is any project the credential's user can
+  see. A submodule project GitLab does not find for the credential's user is
   left out with a warning.
+
+  `devc credential gitlab --project PATTERN` adds the patterns to the
+  host's existing credential, after checking that the workspace's project
+  matches one of them.
 - **GitHub**: GitHub has no API for creating personal access tokens, or a
   narrower token from the one `gh` is logged in with, so the credential is a
   GitHub App, registered once on the account or organization owning the
@@ -471,6 +479,20 @@ longer allow. The error is shown when a session starts and logged to
 `~/.local/state/devc/devc.log` while it runs. Sessions of one workspace renew
 its tokens one at a time, so each repository has a single token. `devc rm`
 revokes the workspace's tokens.
+
+devc prints a line on stderr for each token it creates or revokes, when a
+session starts, on `devc up`, `devc review` and `devc rm`: its host, ID,
+projects and expiry, and why it replaces the previous token:
+
+```text
+devc: created gitlab.com token 4712 for group/repo, group/lib, expiring 2026-12-18 00:00 UTC, replacing the previous token, which expires 2026-12-13 00:00 UTC
+devc: revoked gitlab.com token 4711 for group/repo, group/lib
+```
+
+Tokens renewed while a session runs are logged to
+`~/.local/state/devc/devc.log` instead, as the session owns the terminal.
+Expired tokens, and tokens the forge no longer has, are dropped without a
+line.
 
 ## Reviews
 

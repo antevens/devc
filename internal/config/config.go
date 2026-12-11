@@ -33,12 +33,17 @@ type GitLab struct {
 	// Projects lists path.Match patterns of the project paths a workspace's
 	// token may cover. When set, the workspace's project must match one, and
 	// the projects of its submodules that match are covered too. When unset,
-	// tokens cover the workspace's project only.
+	// tokens cover the workspace's project and all its submodule projects on
+	// the host.
 	Projects []string `json:"projects,omitempty"`
 }
 
-// Allows reports whether a pattern in Projects matches the project path.
+// Allows reports whether tokens may cover the project path: Projects is
+// empty or one of its patterns matches the path.
 func (g GitLab) Allows(project string) bool {
+	if len(g.Projects) == 0 {
+		return true
+	}
 	for _, pattern := range g.Projects {
 		if ok, _ := path.Match(pattern, project); ok {
 			return true

@@ -188,18 +188,19 @@ func (fc *Client) notInstalled(ctx context.Context, f Forge, app config.GitHub, 
 	return fmt.Errorf("GitHub App %s is not installed on %s; install it from %s", app.AppID, owner, registered.HTMLURL)
 }
 
-// revokeGithubToken revokes an installation token using the token. Expired
-// tokens and tokens GitHub rejects are treated as revoked.
-func (fc *Client) revokeGithubToken(ctx context.Context, tok *Token) error {
+// revokeGithubToken revokes an installation token using the token, and
+// reports whether GitHub revoked it. Expired tokens and tokens GitHub
+// rejects are treated as revoked.
+func (fc *Client) revokeGithubToken(ctx context.Context, tok *Token) (bool, error) {
 	if time.Now().After(tok.Expires) {
-		return nil
+		return false, nil
 	}
 	err := fc.call(ctx, http.MethodDelete, githubAPI(tok.Host)+"/installation/token",
 		map[string]string{"Authorization": "Bearer " + tok.Token}, nil, nil)
 	if hasStatus(err, http.StatusUnauthorized) {
-		return nil
+		return false, nil
 	}
-	return err
+	return err == nil, err
 }
 
 // appJWT returns a JSON Web Token authenticating as a GitHub App, valid from

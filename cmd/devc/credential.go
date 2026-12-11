@@ -34,7 +34,9 @@ other settings in it are kept, its formatting is not.
 When the file has a credential for the host, devc credential keeps it and
 checks it against the remote's repository instead: it reports that the
 credential covers the repository, or what to change, such as the page
-adding the repository to a GitHub App's installation.
+adding the repository to a GitHub App's installation. The --project
+patterns a GitLab credential lacks are added to it when it passes the check
+with them.
 
 The credential stays on the host. Containers of workspaces with a remote on
 the host get tokens created with it, limited to their repositories.
@@ -49,7 +51,11 @@ GitLab, 19.6 or later:
                        cover, such as group/*, repeated for more patterns.
                        The workspace's project must match one, and the
                        projects of its submodules that match are covered
-                       too. Without it tokens cover the workspace's project
+                       too. Without patterns, tokens cover the workspace's
+                       project and all its submodule projects on the host.
+                       The container can change the workspace's git remotes
+                       and .gitmodules, so the patterns are what limits the
+                       projects its tokens can cover.
 
 GitHub:
   --host HOST          Host of the remote
@@ -113,7 +119,14 @@ review requests for; without it, the App's owner when that is a user.
 
 GitLab hosts without gitlab in their name are only recognised with an entry.
 When a session starts, and on devc up, devc names each repository of the
-workspace's git remotes that gets no token for lack of a credential.
+workspace's git remotes that gets no token for lack of a credential, and
+each submodule project a GitLab token leaves out because it matches none of
+the credential's projects patterns, with the devc credential command adding
+patterns for their groups.
+
+devc describes each token it creates or revokes on stderr: its host, ID,
+projects and expiry, and why it replaces the previous token. Tokens renewed
+while a session runs are described in ~/.local/state/devc/devc.log instead.
 `
 
 // stringList is a flag collecting each value it is given.
@@ -247,13 +260,15 @@ func credential(ctx context.Context, args []string, out io.Writer) error {
 
 // checkExisting checks the credential the settings have for the forge's
 // host, which devc credential keeps, against the forge's repository and
-// reports to out that it covers it. It fails when the credential does not
-// cover the repository, naming what to change, or when opts ask for another
-// credential.
+// reports to out that it covers it. The --project patterns a GitLab
+// credential lacks are added to it once it passes the check with them. It
+// fails when the credential does not cover the repository, naming what to
+// change, or when opts ask for another credential.
 func checkExisting(ctx context.Context, fc *forge.Client, f forge.Forge, opts credentialOptions, home string, out io.Writer) error {
 	file := config.Path(home)
 	var name string
 	var other bool
+	var added []string
 	var checkErr error
 	if app := fc.Settings.GitHubFor(f.Host); app != nil {
 		name = "GitHub App " + app.AppID
@@ -261,20 +276,30 @@ func checkExisting(ctx context.Context, fc *forge.Client, f forge.Forge, opts cr
 			opts.keyFile != "" && config.ExpandHome(opts.keyFile, home) != config.ExpandHome(app.PrivateKeyFile, home)
 		checkErr = fc.CheckGitHub(ctx, f, *app)
 	} else {
-		c := fc.Settings.GitLabFor(f.Host)
+		c := *fc.Settings.GitLabFor(f.Host)
 		name = "gitlab credential"
-		other = opts.tokenCommand != "" && opts.tokenCommand != c.TokenCommand ||
-			len(opts.projects) > 0 && !slices.Equal(opts.projects, c.Projects)
-		if len(c.Projects) > 0 && !c.Allows(f.Project) {
+		other = opts.tokenCommand != "" && opts.tokenCommand != c.TokenCommand
+		for _, pattern := range opts.projects {
+			if !slices.Contains(c.Projects, pattern) && !slices.Contains(added, pattern) {
+				added = append(added, pattern)
+			}
+		}
+		c.Projects = append(slices.Clone(c.Projects), added...)
+		switch {
+		case !c.Allows(f.Project) && len(added) > 0:
+			checkErr = fmt.Errorf("%s would match none of its projects with %s; add a pattern matching it too", f.Project, strings.Join(added, ", "))
+		case !c.Allows(f.Project):
 			checkErr = fmt.Errorf("%s matches none of its projects; add a pattern matching it", f.Project)
-		} else {
-			checkErr = fc.CheckGitLab(ctx, f, *c)
+		default:
+			checkErr = fc.CheckGitLab(ctx, f, c)
 		}
 	}
 
 	var errs []error
 	if checkErr != nil {
 		errs = append(errs, fmt.Errorf("credential: the %s for %s in %s does not cover %s: %w", name, f.Host, file, f.Project, checkErr))
+	} else if err := addProjects(home, f.Host, added, out); err != nil {
+		errs = append(errs, err)
 	} else if _, err := fmt.Fprintf(out, "The %s for %s in %s covers %s\n", name, f.Host, file, f.Project); err != nil {
 		errs = append(errs, err)
 	}
@@ -282,6 +307,20 @@ func checkExisting(ctx context.Context, fc *forge.Client, f forge.Forge, opts cr
 		errs = append(errs, fmt.Errorf("credential: %s keeps its %s for %s; edit the file to use another", file, name, f.Host))
 	}
 	return errors.Join(errs...)
+}
+
+// addProjects adds the patterns, if any, to the projects of the GitLab
+// credential for host in the settings and reports them to out.
+func addProjects(home, host string, patterns []string, out io.Writer) error {
+	if len(patterns) == 0 {
+		return nil
+	}
+	if err := config.AddGitLabProjects(home, host, patterns); err != nil {
+		return fmt.Errorf("credential: %w", err)
+	}
+	_, err := fmt.Fprintf(out, "Added the projects patterns %s to the gitlab credential for %s in %s\n",
+		strings.Join(patterns, ", "), host, config.Path(home))
+	return err
 }
 
 // installCheckInterval is how often createGitHubApp checks whether the App

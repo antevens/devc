@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/antevens/devc/internal/config"
@@ -28,6 +29,12 @@ func TestParseRemote(t *testing.T) {
 		{"git@gitlab.com;id:group/repo.git", "", "", nil, false},
 		{"git@-gitlab.com:group/repo.git", "", "", nil, false},
 		{"ssh://git@[::1]/group/repo.git", "", "", nil, false},
+		{"git@gitlab.com:group/a';id;'/repo.git", "", "", nil, false},
+		{"https://gitlab.com/group/re%20po.git", "", "", nil, false},
+		{"git@gitlab.com:group/\x1b[2Jrepo.git", "", "", nil, false},
+		{"git@gitlab.com:group//repo.git", "", "", nil, false},
+		{"git@gitlab.com:group/../repo.git", "", "", nil, false},
+		{"https://gitlab.com/", "", "", nil, false},
 	}
 	for _, tt := range tests {
 		r, ok := parseRemote(tt.url)
@@ -161,6 +168,31 @@ func TestHasCredential(t *testing.T) {
 	}
 	for _, tt := range tests {
 		if got := tt.f.HasCredential(s); got != tt.want {
+			t.Errorf("%+v: got %v, want %v", tt.f, got, tt.want)
+		}
+	}
+}
+
+func TestExcludedSubmodules(t *testing.T) {
+	s := config.Settings{GitLab: []config.GitLab{
+		{Host: "gitlab.example.com", Projects: []string{"group/*"}},
+		{Host: "gitlab.com"},
+	}}
+	subs := []string{"group/lib", "group/sub/lib", "other/lib"}
+	tests := []struct {
+		f    Forge
+		want []string
+	}{
+		{Forge{Kind: GitLab, Host: "gitlab.example.com", Project: "group/repo", Submodules: subs}, []string{"group/sub/lib", "other/lib"}},
+		{Forge{Kind: GitLab, Host: "gitlab.example.com", Project: "group/repo", Submodules: []string{"group/lib"}}, nil},
+		{Forge{Kind: GitLab, Host: "gitlab.example.com", Project: "other/repo", Submodules: subs}, nil},
+		{Forge{Kind: GitLab, Host: "gitlab.com", Project: "group/repo", Submodules: subs}, nil},
+		{Forge{Kind: GitLab, Host: "gitlab.com", Submodules: subs}, nil},
+		{Forge{Kind: GitLab, Host: "gitlab.other.com", Project: "group/repo", Submodules: subs}, nil},
+		{Forge{Kind: GitHub, Host: "gitlab.com", Project: "group/repo", Submodules: subs}, nil},
+	}
+	for _, tt := range tests {
+		if got := tt.f.ExcludedSubmodules(s); !slices.Equal(got, tt.want) {
 			t.Errorf("%+v: got %v, want %v", tt.f, got, tt.want)
 		}
 	}

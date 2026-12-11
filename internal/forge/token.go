@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -53,10 +54,20 @@ func (t *Token) covered() []string {
 	return t.Projects
 }
 
-// fits reports whether the token is the kind devc creates, requested for
-// exactly projects.
-func (t *Token) fits(projects []string) bool {
-	return slices.Equal(t.covered(), projects) && (t.Kind != GitLab || t.Personal)
+// describe returns the token's host, its ID when it has one, and the
+// repositories it was requested for, such as
+// "gitlab.com token 42 for group/repo, group/lib".
+func (t *Token) describe() string {
+	id := ""
+	if t.ID != 0 {
+		id = " " + strconv.Itoa(t.ID)
+	}
+	return fmt.Sprintf("%s token%s for %s", t.Host, id, strings.Join(t.covered(), ", "))
+}
+
+// expiry formats the time a token expires at in UTC.
+func expiry(t time.Time) string {
+	return t.UTC().Format("2006-01-02 15:04 UTC")
 }
 
 // cache is the cached token of a repository and the tokens it replaced that
@@ -100,7 +111,7 @@ func (fc *Client) projects(f Forge) ([]string, error) {
 	if f.Kind != GitLab || c == nil {
 		return []string{f.Project}, nil
 	}
-	if len(c.Projects) > 0 && !c.Allows(f.Project) {
+	if !c.Allows(f.Project) {
 		return nil, fmt.Errorf("no %s token: %s does not match the projects configured for the host", f.Host, f.Project)
 	}
 	projects := []string{f.Project}
@@ -113,23 +124,22 @@ func (fc *Client) projects(f Forge) ([]string, error) {
 }
 
 // get returns a token for projects, the forge's repositories: the cached
-// token, or a new one when there is none, it was requested for other
-// projects, it is about to expire or it has been revoked. A replaced token
-// is kept in the cache as retired until revokeRetired. It returns nil when no
-// credential is configured for the host. A new token is returned with an
-// error when it leaves out projects GitLab could not find. Callers hold the
-// lock.
-func (fc *Client) get(ctx context.Context, f Forge, projects []string) (*Token, error) {
+// token, or a new one when there is none or the cached one is stale. A new
+// token is described to notify. A replaced token is kept in the
+// cache as retired until revokeRetired. It returns nil when no credential is
+// configured for the host. A new token is returned with an error when it
+// leaves out projects GitLab could not find. Callers hold the lock.
+func (fc *Client) get(ctx context.Context, f Forge, projects []string, notify func(string)) (*Token, error) {
 	cached, err := fc.load(fc.file(f))
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	if cached != nil && cached.fits(projects) && time.Until(cached.Expires) > renewBefore[f.Kind] {
-		active, err := fc.active(ctx, &cached.Token)
-		if err != nil {
+	var reason string
+	if cached != nil {
+		if reason, err = fc.stale(ctx, &cached.Token, projects); err != nil {
 			return nil, fmt.Errorf("check %s token for %s: %w", f.Host, f.Project, err)
 		}
-		if active {
+		if reason == "" {
 			return &cached.Token, nil
 		}
 	}
@@ -144,6 +154,11 @@ func (fc *Client) get(ctx context.Context, f Forge, projects []string) (*Token, 
 	if tok == nil {
 		return nil, err
 	}
+	msg := fmt.Sprintf("created %s, expiring %s", tok.describe(), expiry(tok.Expires))
+	if reason != "" {
+		msg += ", replacing the previous token, which " + reason
+	}
+	notify(msg)
 	next := cache{Token: *tok}
 	if cached != nil {
 		next.Retired = append(cached.Retired, cached.Token)
@@ -153,6 +168,25 @@ func (fc *Client) get(ctx context.Context, f Forge, projects []string) (*Token, 
 			f.Host, f.Project, tok.Expires.Format(time.DateTime), err)
 	}
 	return tok, err
+}
+
+// stale returns why a cached token is replaced: it was requested for other
+// projects, it is a GitLab project access token, it is about to expire or
+// GitLab rejects it. It returns an empty string when the token is kept.
+func (fc *Client) stale(ctx context.Context, tok *Token, projects []string) (string, error) {
+	switch {
+	case !slices.Equal(tok.covered(), projects):
+		return "covers other repositories", nil
+	case tok.Kind == GitLab && !tok.Personal:
+		return "is a GitLab project access token", nil
+	case time.Until(tok.Expires) <= renewBefore[tok.Kind]:
+		return "expires " + expiry(tok.Expires), nil
+	}
+	active, err := fc.active(ctx, tok)
+	if err != nil || active {
+		return "", err
+	}
+	return "GitLab rejects", nil
 }
 
 // Cached returns the cached token for the forge's repository, nil if there
@@ -180,9 +214,10 @@ func (fc *Client) usable(f Forge, projects []string) *Token {
 	return tok
 }
 
-// revokeRetired revokes the retired tokens of the forge's repository and
-// removes them from the cache. Callers hold the lock.
-func (fc *Client) revokeRetired(ctx context.Context, f Forge) error {
+// revokeRetired revokes the retired tokens of the forge's repository,
+// describing each one revoked to notify, and removes them from the cache.
+// Callers hold the lock.
+func (fc *Client) revokeRetired(ctx context.Context, f Forge, notify func(string)) error {
 	c, err := fc.load(fc.file(f))
 	if os.IsNotExist(err) {
 		return nil
@@ -196,7 +231,7 @@ func (fc *Client) revokeRetired(ctx context.Context, f Forge) error {
 	var kept []Token
 	var errs []error
 	for _, tok := range c.Retired {
-		if err := fc.revoke(ctx, &tok); err != nil {
+		if err := fc.revoke(ctx, &tok, notify); err != nil {
 			kept = append(kept, tok)
 			errs = append(errs, err)
 		}
@@ -206,8 +241,9 @@ func (fc *Client) revokeRetired(ctx context.Context, f Forge) error {
 	return errors.Join(errs...)
 }
 
-// RevokeAll revokes and forgets every cached token of the workspace.
-func (fc *Client) RevokeAll(ctx context.Context) error {
+// RevokeAll revokes and forgets every cached token of the workspace,
+// describing each one revoked to notify.
+func (fc *Client) RevokeAll(ctx context.Context, notify func(string)) error {
 	if _, err := os.Stat(fc.Dir); os.IsNotExist(err) {
 		return nil
 	}
@@ -230,7 +266,7 @@ func (fc *Client) RevokeAll(ctx context.Context) error {
 		}
 		revoked := true
 		for _, tok := range append(c.Retired, c.Token) {
-			if err := fc.revoke(ctx, &tok); err != nil {
+			if err := fc.revoke(ctx, &tok, notify); err != nil {
 				errs = append(errs, err)
 				revoked = false
 			}
@@ -242,17 +278,23 @@ func (fc *Client) RevokeAll(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// revoke revokes a token.
-func (fc *Client) revoke(ctx context.Context, tok *Token) error {
+// revoke revokes a token and describes it to notify when the forge revoked
+// it. Tokens that have expired or that the forge no longer accepts are not
+// described.
+func (fc *Client) revoke(ctx context.Context, tok *Token, notify func(string)) error {
+	var revoked bool
 	var err error
 	switch tok.Kind {
 	case GitLab:
-		err = fc.revokeGitlab(ctx, tok)
+		revoked, err = fc.revokeGitlab(ctx, tok)
 	case GitHub:
-		err = fc.revokeGithubToken(ctx, tok)
+		revoked, err = fc.revokeGithubToken(ctx, tok)
 	}
 	if err != nil {
 		return fmt.Errorf("revoke %s token for %s: %w", tok.Host, tok.Project, err)
+	}
+	if revoked {
+		notify("revoked " + tok.describe())
 	}
 	return nil
 }

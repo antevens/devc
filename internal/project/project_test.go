@@ -104,3 +104,23 @@ func TestReportNoCredential(t *testing.T) {
 		t.Errorf("got %q, want %q", out.String(), want)
 	}
 }
+
+func TestReportExcludedSubmodules(t *testing.T) {
+	forges := []forge.Forge{
+		{Kind: forge.GitLab, Host: "gitlab.example.com", Project: "group/repo", Submodules: []string{"group/lib", "group/sub/a", "group/sub/b", "other/lib"}},
+		{Kind: forge.GitLab, Host: "gitlab.com", Project: "group/repo", Submodules: []string{"group/lib", "group/tool"}},
+		{Kind: forge.GitLab, Host: "gitlab.other.com", Project: "group/repo", Submodules: []string{"group/lib"}},
+	}
+	s := config.Settings{GitLab: []config.GitLab{
+		{Host: "gitlab.example.com", Projects: []string{"group/*"}},
+		{Host: "gitlab.com"},
+	}}
+	var out bytes.Buffer
+	reportExcludedSubmodules(&out, forges, s)
+	want := "devc: the gitlab.example.com/group/repo token does not cover its submodule projects group/sub/a, group/sub/b, other/lib: " +
+		"they match none of the projects patterns of the gitlab credential for gitlab.example.com; " +
+		"to cover them, run: devc credential gitlab --host gitlab.example.com --project 'group/sub/*' --project 'other/*'\n"
+	if out.String() != want {
+		t.Errorf("got %q, want %q", out.String(), want)
+	}
+}

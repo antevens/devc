@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/antevens/devc/internal/claude"
@@ -230,6 +231,49 @@ func reportNoCredential(w io.Writer, forges []forge.Forge, s config.Settings) {
 	}
 }
 
+// reportExcludedSubmodules writes a line to w for each forge whose GitLab
+// token leaves out submodule projects because they match none of the
+// projects configured for its host, with the devc credential command adding
+// patterns for their groups.
+func reportExcludedSubmodules(w io.Writer, forges []forge.Forge, s config.Settings) {
+	for _, f := range forges {
+		excluded := f.ExcludedSubmodules(s)
+		if len(excluded) == 0 {
+			continue
+		}
+		var command strings.Builder
+		fmt.Fprintf(&command, "devc credential gitlab --host %s", f.Host)
+		for _, pattern := range groupPatterns(excluded) {
+			fmt.Fprintf(&command, " --project '%s'", pattern)
+		}
+		fmt.Fprintf(w, "devc: the %s/%s token does not cover its submodule projects %s: they match none of the projects patterns of the gitlab credential for %s; to cover them, run: %s\n",
+			f.Host, f.Project, strings.Join(excluded, ", "), f.Host, command.String())
+	}
+}
+
+// groupPatterns returns the sorted, distinct patterns matching the projects
+// of each project's group, such as group/sub/* for group/sub/repo.
+func groupPatterns(projects []string) []string {
+	var patterns []string
+	for _, p := range projects {
+		pattern := p
+		if i := strings.LastIndex(p, "/"); i >= 0 {
+			pattern = p[:i] + "/*"
+		}
+		if !slices.Contains(patterns, pattern) {
+			patterns = append(patterns, pattern)
+		}
+	}
+	slices.Sort(patterns)
+	return patterns
+}
+
+// notice writes the description of a token devc created or revoked to
+// stderr.
+func notice(msg string) {
+	fmt.Fprintf(os.Stderr, "devc: %s\n", msg)
+}
+
 // configuration is the part of a devcontainer config devc reads.
 type configuration struct {
 	Features map[string]any `json:"features"`
@@ -291,10 +335,11 @@ func (p *Project) RemoteCommand(args []string) []string {
 // provision installs requiredCommands, copies the shared files, installs
 // the Claude settings, links the Claude session state to its volume and
 // installs the forge tools, tokens and session files in the container, and
-// reports the repositories of the workspace's git remotes that get no token
-// for lack of a credential. Failures other than copying the shared files and
-// installing the session files are written to stderr. It returns the
-// workspace's forges.
+// reports the tokens created and revoked, the repositories of the
+// workspace's git remotes that get no token for lack of a credential and
+// the submodule projects GitLab tokens leave out for lack of a projects
+// pattern. Failures other than copying the shared files and installing the
+// session files are written to stderr. It returns the workspace's forges.
 func (p *Project) provision(ctx context.Context, c *container.Container) ([]forge.Forge, error) {
 	if c.Privileged && c.Runtime != sysbox.Runtime {
 		warn(errors.New("the container runs privileged without sysbox, so root in it is root on the host; with sysbox installed, devc rebuild recreates it under sysbox"))
@@ -322,10 +367,11 @@ func (p *Project) provision(ctx context.Context, c *container.Container) ([]forg
 	if err := p.forges.InstallTools(ctx, c, forges, xdg.CacheDir(p.home), os.Stderr); err != nil {
 		warn(err)
 	}
-	if err := p.forges.Install(ctx, c, forges); err != nil {
+	if err := p.forges.Install(ctx, c, forges, notice); err != nil {
 		warn(err)
 	}
 	reportNoCredential(os.Stderr, forges, p.Settings)
+	reportExcludedSubmodules(os.Stderr, forges, p.Settings)
 	return forges, installSession(c, p.Name())
 }
 

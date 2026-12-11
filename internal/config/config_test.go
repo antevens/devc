@@ -52,8 +52,8 @@ func TestGitLabAllows(t *testing.T) {
 			t.Errorf("Allows(%s) = %v, want %v", tt.project, got, tt.want)
 		}
 	}
-	if (GitLab{}).Allows("group/repo") {
-		t.Error("Allows without projects = true")
+	if !(GitLab{}).Allows("group/sub/repo") {
+		t.Error("Allows without projects = false")
 	}
 }
 

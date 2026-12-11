@@ -245,10 +245,13 @@ func projectIDs(t *testing.T, body map[string]any) []any {
 	return nil
 }
 
+// ignore discards the descriptions of tokens created or revoked.
+func ignore(string) {}
+
 // tokenOf returns the token tokens gets for f, and its error.
 func tokenOf(t *testing.T, fc *Client, f Forge) (string, error) {
 	t.Helper()
-	tokens, err := fc.tokens(context.Background(), []Forge{f})
+	tokens, err := fc.tokens(context.Background(), []Forge{f}, ignore)
 	if len(tokens) != 1 {
 		t.Fatalf("got %d tokens, %v", len(tokens), err)
 	}
@@ -299,7 +302,7 @@ func TestGitlabToken(t *testing.T) {
 	if _, revoked := g.requests(); len(revoked) != 0 {
 		t.Errorf("revoked %v before the new token was installed", revoked)
 	}
-	if err := fc.revokeRetired(ctx, f); err != nil {
+	if err := fc.revokeRetired(ctx, f, ignore); err != nil {
 		t.Fatal(err)
 	}
 	if _, revoked := g.requests(); !reflect.DeepEqual(revoked, []string{"/api/v4/personal_access_tokens/1"}) {
@@ -314,7 +317,7 @@ func TestGitlabToken(t *testing.T) {
 	}
 	g.set(func() { g.userStatus = 0 })
 
-	if err := fc.RevokeAll(ctx); err != nil {
+	if err := fc.RevokeAll(ctx, ignore); err != nil {
 		t.Fatal(err)
 	}
 	if fc.Cached(f) != nil {
@@ -331,7 +334,7 @@ func TestGitlabTokenSubmodules(t *testing.T) {
 	f.Submodules = []string{"group/gone", "group/lib", "other/lib"}
 
 	// other/lib is not configured, group/gone cannot be looked up.
-	tokens, err := fc.tokens(ctx, []Forge{f})
+	tokens, err := fc.tokens(ctx, []Forge{f}, ignore)
 	if len(tokens) != 1 || tokens[0].Token != "glpat-1" || err == nil || !strings.Contains(err.Error(), "group/gone") {
 		t.Fatalf("tokens = %v, %v", tokens, err)
 	}
@@ -355,7 +358,7 @@ func TestGitlabTokenSubmodules(t *testing.T) {
 	// A project the settings do not allow gets no token, and its cached
 	// token is not used.
 	fc.Settings.GitLab[0].Projects = []string{"other/*"}
-	if tokens, err := fc.tokens(ctx, []Forge{f}); len(tokens) != 0 || err == nil {
+	if tokens, err := fc.tokens(ctx, []Forge{f}, ignore); len(tokens) != 0 || err == nil {
 		t.Errorf("project not allowed: %v, %v", tokens, err)
 	}
 	if created, _ := g.requests(); len(created) != 2 {
@@ -363,10 +366,87 @@ func TestGitlabTokenSubmodules(t *testing.T) {
 	}
 }
 
+func TestGitlabTokenSubmodulesWithoutProjects(t *testing.T) {
+	fc, f, g := gitlabClient(t)
+	f.Submodules = []string{"group/lib", "other/lib"}
+	if _, err := tokenOf(t, fc, f); err != nil {
+		t.Fatal(err)
+	}
+	created, _ := g.requests()
+	if ids := projectIDs(t, created[0]); !reflect.DeepEqual(ids, []any{float64(10), float64(11), float64(12)}) {
+		t.Errorf("project IDs = %v", ids)
+	}
+}
+
+func TestTokenNotices(t *testing.T) {
+	fc, f, g := gitlabClient(t)
+	ctx := context.Background()
+	f.Submodules = []string{"group/lib"}
+	var got []string
+	notify := func(msg string) { got = append(got, msg) }
+
+	for range 2 {
+		if _, err := fc.tokens(ctx, []Forge{f}, notify); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expires := expiry(fc.Cached(f).Expires)
+	g.set(func() { g.inactive["glpat-1"] = true })
+	if _, err := fc.tokens(ctx, []Forge{f}, notify); err != nil {
+		t.Fatal(err)
+	}
+	if err := fc.revokeRetired(ctx, f, notify); err != nil {
+		t.Fatal(err)
+	}
+	if err := fc.RevokeAll(ctx, notify); err != nil {
+		t.Fatal(err)
+	}
+
+	// Expired tokens are forgotten without a notice.
+	expired := cache{Token: Token{Kind: GitLab, Host: f.Host, Project: f.Project, Personal: true, ID: 9, Token: "glpat-9", Expires: time.Now().Add(-time.Hour)}}
+	if err := fc.save(fc.file(f), &expired); err != nil {
+		t.Fatal(err)
+	}
+	if err := fc.RevokeAll(ctx, notify); err != nil {
+		t.Fatal(err)
+	}
+
+	want := []string{
+		"created " + f.Host + " token 1 for group/repo, group/lib, expiring " + expires,
+		"created " + f.Host + " token 2 for group/repo, group/lib, expiring " + expires + ", replacing the previous token, which GitLab rejects",
+		"revoked " + f.Host + " token 1 for group/repo, group/lib",
+		"revoked " + f.Host + " token 2 for group/repo, group/lib",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("notices:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestStale(t *testing.T) {
+	fc, f, _ := gitlabClient(t)
+	ctx := context.Background()
+	fresh := time.Now().Add(gitlabLifetime)
+	soon := time.Now().Add(time.Hour)
+	tests := []struct {
+		tok  Token
+		want string
+	}{
+		{Token{Kind: GitLab, Host: f.Host, Project: f.Project, Personal: true, Token: "glpat-x", Expires: fresh}, ""},
+		{Token{Kind: GitLab, Host: f.Host, Project: f.Project, Projects: []string{f.Project, "group/lib"}, Personal: true, Expires: fresh}, "covers other repositories"},
+		{Token{Kind: GitLab, Host: f.Host, Project: f.Project, Token: "glpat-x", Expires: fresh}, "is a GitLab project access token"},
+		{Token{Kind: GitLab, Host: f.Host, Project: f.Project, Personal: true, Token: "glpat-x", Expires: soon}, "expires " + expiry(soon)},
+	}
+	for _, tt := range tests {
+		if got, err := fc.stale(ctx, &tt.tok, []string{f.Project}); got != tt.want || err != nil {
+			t.Errorf("%+v: got %q, %v, want %q", tt.tok, got, err, tt.want)
+		}
+	}
+}
+
 func TestGitlabTokenUnexpectedGrant(t *testing.T) {
 	fc, f, g := gitlabClient(t)
 	g.set(func() { g.extra = "merge_merge_request" })
-	if tokens, err := fc.tokens(context.Background(), []Forge{f}); len(tokens) != 0 || err == nil {
+	if tokens, err := fc.tokens(context.Background(), []Forge{f}, ignore); len(tokens) != 0 || err == nil {
 		t.Fatalf("tokens = %v, %v", tokens, err)
 	}
 	if _, revoked := g.requests(); !reflect.DeepEqual(revoked, []string{"/api/v4/personal_access_tokens/1"}) {
@@ -412,7 +492,7 @@ func TestGitlabTokenReplacesProjectAccessToken(t *testing.T) {
 	if tok, err := tokenOf(t, fc, f); tok != "glpat-1" || err != nil {
 		t.Fatalf("token: %s, %v", tok, err)
 	}
-	if err := fc.revokeRetired(ctx, f); err != nil {
+	if err := fc.revokeRetired(ctx, f, ignore); err != nil {
 		t.Fatal(err)
 	}
 	if _, revoked := g.requests(); !reflect.DeepEqual(revoked, []string{"/api/v4/projects/group%2Frepo/access_tokens/5"}) {
@@ -445,7 +525,7 @@ func TestGitlabTokenRenewFails(t *testing.T) {
 	if err := fc.save(fc.file(f), c); err != nil {
 		t.Fatal(err)
 	}
-	if tokens, err := fc.tokens(context.Background(), []Forge{f}); len(tokens) != 0 || err == nil {
+	if tokens, err := fc.tokens(context.Background(), []Forge{f}, ignore); len(tokens) != 0 || err == nil {
 		t.Errorf("expired: %v, %v", tokens, err)
 	}
 	if loaded, err := fc.load(fc.file(f)); err != nil || loaded.Token.Token != "glpat-1" || len(loaded.Retired) != 0 {
@@ -468,7 +548,7 @@ func TestGitlabTokenConcurrent(t *testing.T) {
 				return
 			}
 			defer unlock()
-			if tok, err := c.get(context.Background(), f, []string{f.Project}); err != nil {
+			if tok, err := c.get(context.Background(), f, []string{f.Project}, ignore); err != nil {
 				t.Error(err)
 			} else {
 				got[i] = tok.Token
@@ -495,7 +575,7 @@ func TestRevokeAllCacheFormat(t *testing.T) {
 	if tok := fc.Cached(f); tok == nil || tok.Token != "glpat-5" || tok.ID != 5 {
 		t.Fatalf("cached = %+v", tok)
 	}
-	if err := fc.RevokeAll(context.Background()); err != nil {
+	if err := fc.RevokeAll(context.Background(), ignore); err != nil {
 		t.Fatal(err)
 	}
 	if _, revoked := g.requests(); !reflect.DeepEqual(revoked, []string{"/api/v4/projects/group%2Frepo/access_tokens/5"}) {

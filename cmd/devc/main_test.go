@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -234,27 +235,39 @@ func TestCheckExisting(t *testing.T) {
 		fc.HTTP = client
 		return fc
 	}
+	covers := "The gitlab credential for " + host + " in " + file + " covers group/repo\n"
 	tests := []struct {
 		name       string
 		credential config.GitLab
 		opts       credentialOptions
 		out        string
 		errs       []string
+		// projects are the credential's projects in the file afterwards.
+		projects []string
 	}{
-		{"covers", config.GitLab{Host: host, TokenCommand: "echo admin"}, credentialOptions{},
-			"The gitlab credential for " + host + " in " + file + " covers group/repo\n", nil},
+		{"covers", config.GitLab{Host: host, TokenCommand: "echo admin"}, credentialOptions{}, covers, nil, nil},
 		{"same options", config.GitLab{Host: host, TokenCommand: "echo admin", Projects: []string{"group/*"}},
-			credentialOptions{tokenCommand: "echo admin", projects: []string{"group/*"}},
-			"The gitlab credential for " + host + " in " + file + " covers group/repo\n", nil},
-		{"other options", config.GitLab{Host: host, TokenCommand: "echo admin"}, credentialOptions{projects: []string{"group/*"}},
-			"The gitlab credential for " + host + " in " + file + " covers group/repo\n",
-			[]string{"keeps its gitlab credential for " + host + "; edit the file to use another"}},
+			credentialOptions{tokenCommand: "echo admin", projects: []string{"group/*"}}, covers, nil, []string{"group/*"}},
+		{"other token command", config.GitLab{Host: host, TokenCommand: "echo admin"}, credentialOptions{tokenCommand: "echo other"}, covers,
+			[]string{"keeps its gitlab credential for " + host + "; edit the file to use another"}, nil},
+		{"added projects", config.GitLab{Host: host, TokenCommand: "echo admin", Projects: []string{"group/*"}},
+			credentialOptions{projects: []string{"group/*", "group/sub/*", "other/*", "other/*"}},
+			"Added the projects patterns group/sub/*, other/* to the gitlab credential for " + host + " in " + file + "\n" + covers,
+			nil, []string{"group/*", "group/sub/*", "other/*"}},
+		{"first projects", config.GitLab{Host: host, TokenCommand: "echo admin"}, credentialOptions{projects: []string{"other/*"}}, "",
+			[]string{"does not cover group/repo: group/repo would match none of its projects with other/*; add a pattern matching it too"}, nil},
 		{"projects", config.GitLab{Host: host, TokenCommand: "echo admin", Projects: []string{"other/*"}}, credentialOptions{}, "",
-			[]string{"does not cover group/repo: group/repo matches none of its projects; add a pattern matching it"}},
-		{"rejected token", config.GitLab{Host: host, TokenCommand: "echo other"}, credentialOptions{}, "",
-			[]string{"does not cover group/repo: check the token printed by the gitlab token_command"}},
+			[]string{"does not cover group/repo: group/repo matches none of its projects; add a pattern matching it"}, []string{"other/*"}},
+		{"rejected token", config.GitLab{Host: host, TokenCommand: "echo other"}, credentialOptions{projects: []string{"group/*"}}, "",
+			[]string{"does not cover group/repo: check the token printed by the gitlab token_command"}, nil},
 	}
 	for _, tt := range tests {
+		if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if err := config.AddGitLab(home, tt.credential); err != nil {
+			t.Fatal(err)
+		}
 		var out bytes.Buffer
 		err := checkExisting(context.Background(), clientFor(tt.credential), f, tt.opts, home, &out)
 		if out.String() != tt.out {
@@ -267,6 +280,13 @@ func TestCheckExisting(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), want) {
 				t.Errorf("%s: got %v, want an error containing %q", tt.name, err, want)
 			}
+		}
+		s, err := config.Load(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := s.GitLabFor(host).Projects; !slices.Equal(got, tt.projects) {
+			t.Errorf("%s: projects in the file %v, want %v", tt.name, got, tt.projects)
 		}
 	}
 

@@ -140,6 +140,52 @@ func TestAddInvalidFile(t *testing.T) {
 	}
 }
 
+func TestAddGitLabProjects(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	if err := os.MkdirAll(filepath.Dir(Path(home)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	config := `{"remote_control": true,
+		"gitlab": [{"host": "gitlab.com", "token_command": "pass x", "later": true},
+			{"host": "gl.example.com", "token_command": "pass y", "projects": ["g/*"]}]}`
+	if err := os.WriteFile(Path(home), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := AddGitLabProjects(home, "gitlab.com", []string{"group/*", "group/sub/*"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := AddGitLabProjects(home, "gl.example.com", []string{"g/*", "h/*"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(Path(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"remote_control": true,
+		"gitlab": []any{
+			map[string]any{"host": "gitlab.com", "token_command": "pass x", "later": true, "projects": []any{"group/*", "group/sub/*"}},
+			map[string]any{"host": "gl.example.com", "token_command": "pass y", "projects": []any{"g/*", "h/*"}},
+		},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("settings = %v\nwant %v", got, want)
+	}
+
+	if err := AddGitLabProjects(home, "github.com", []string{"group/*"}); err == nil || !strings.Contains(err.Error(), "no gitlab credential") {
+		t.Errorf("host without a credential: %v", err)
+	}
+	if after, _ := os.ReadFile(Path(home)); string(after) != string(data) {
+		t.Errorf("refused change changed the file:\n%s", after)
+	}
+}
+
 func TestWriteKey(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
