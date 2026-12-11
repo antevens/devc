@@ -93,7 +93,8 @@ devc remote [args] Run claude remote-control, so the Claude apps can start sessi
 devc update        Recreate without image cache, picking up config changes and the
                    latest feature versions such as claude
 devc rebuild       Recreate, reusing cached image layers
-devc stop | down   Stop the devcontainer
+devc stop | down | kill
+                   Stop the devcontainer
 devc rm [-y] [name|id...]
                    Remove the given devcontainers, or the workspace's after
                    confirmation, and revoke their repository tokens

@@ -33,7 +33,8 @@ Commands:
               A .devcontainer/devcontainer.json created by init is replaced
               with the shared config unless it has been modified
   rebuild     Recreate the devcontainer, reusing cached image layers
-  stop, down  Stop the devcontainer
+  stop, down, kill
+              Stop the devcontainer
   rm [-y] [name|id...]
               Remove the given devcontainers, or the workspace's after
               confirmation (-y skips it), and revoke their repository tokens.
@@ -82,7 +83,7 @@ repositories, see devc help credential.
 `
 
 // commands lists the devc commands.
-var commands = []string{"up", "start", "shell", "claude", "remote", "update", "rebuild", "stop", "down", "rm", "init", "credential", "review", "ls", "completion", "help"}
+var commands = []string{"up", "start", "shell", "claude", "remote", "update", "rebuild", "stop", "down", "kill", "rm", "init", "credential", "review", "ls", "completion", "help"}
 
 func main() {
 	// devc runs as the devcontainer CLI's docker to replace bind mounts of
@@ -163,7 +164,7 @@ options:
 		return report(p.Up(ctx, append([]string{"--remove-existing-container", "--build-no-cache"}, args...)...))
 	case "rebuild":
 		return report(p.Up(ctx, append([]string{"--remove-existing-container"}, args...)...))
-	case "stop", "down":
+	case "stop", "down", "kill":
 		targets, err := p.Devcontainers(false)
 		if err != nil {
 			return report(err)
