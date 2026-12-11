@@ -11,27 +11,75 @@ the project's.
 
 ## Requirements
 
+### Running devc
+
 - Docker
-- The [devcontainer CLI](https://github.com/devcontainers/cli):
-  `npm install -g @devcontainers/cli`
-- `xclip`, `xsel` or `wl-clipboard` on the host to copy from containers to
-  the clipboard
-- Optional, Linux: [sysbox](https://github.com/nestybox/sysbox), to run
-  docker-in-docker and kind without host privileges
-- Go 1.26 to build
-- shellcheck for `make lint`
+- The [devcontainer CLI](https://github.com/devcontainers/cli), which needs
+  Node.js: `npm install -g @devcontainers/cli`
+- git
+
+Optional:
+
+- `xclip`, `xsel` or `wl-clipboard`, to copy from containers to the
+  clipboard, see [Clipboard](#clipboard)
+- Linux: [sysbox](https://github.com/nestybox/sysbox), to run
+  docker-in-docker and kind without host privileges, see [Sysbox](#sysbox)
+- [glab](https://gitlab.com/gitlab-org/cli), for the default token command
+  of `devc credential gitlab`; any command printing a token with the `api`
+  scope can replace it
+- [gh](https://cli.github.com), for `devc credential github --create` to
+  select a private repository on the App's install page; without it, select
+  the repository there yourself
+- A browser on the same host, for `devc credential github --create`
+
+gh and glab are optional on the host only: devc installs them in containers
+from their release archives, verified against their published checksums,
+and creates tokens and lists reviews with the GitHub and GitLab APIs.
+
+### Building devc
+
+Only for `go install` or a checkout:
+
+- Go 1.26
+- git and make, for `make`
+- shellcheck, for `make` and `make lint`; staticcheck is run with `go run`,
+  which downloads it
 
 ## Install
 
-```sh
-go install github.com/antevens/devc/cmd/devc@latest
-source <(devc completion bash)  # add to ~/.bashrc
+Download the latest [release](https://github.com/antevens/devc/releases) for
+your platform, check it against the release's checksums and install it to
+`~/.local/bin`:
+
+```bash
+version="$(curl -fsSLo /dev/null -w '%{url_effective}' https://github.com/antevens/devc/releases/latest)"
+version="${version##*/}"
+platform=linux_amd64  # or linux_arm64, darwin_amd64, darwin_arm64
+archive="devc_${version}_${platform}"
+base="https://github.com/antevens/devc/releases/download/${version}"
+curl -fsSLO "${base}/${archive}.tar.gz" -O "${base}/checksums.txt"
+grep " ${archive}.tar.gz\$" checksums.txt | sha256sum --check  # macOS: shasum -a 256 --check
+tar -xzf "${archive}.tar.gz"
+mkdir -p ~/.local/bin
+install -m 0755 "${archive}/devc" ~/.local/bin/devc
 ```
 
-Or from a checkout, to `~/.local/bin`:
+Or build the newest commit of the main branch with Go:
 
-```sh
+```bash
+go install github.com/antevens/devc/cmd/devc@latest
+```
+
+Or build a checkout and install it to `~/.local/bin`:
+
+```bash
 make install
+```
+
+Then load the bash completion, and add the line to `~/.bashrc`:
+
+```bash
+source <(devc completion bash)
 ```
 
 ## Usage
@@ -55,6 +103,8 @@ devc init          Copy the shared config into .devcontainer/ to customise it
 devc credential gitlab|github [options]
                    Add the credential repository tokens are created with for a
                    host of the workspace's git remotes, see devc help credential
+devc review [ID]   List the open pull and merge requests requesting your review, or
+                   review the one of ID, #N on GitHub or !N on GitLab, in claude
 devc ls            List all devcontainers with their IDs and names
 
 devc --no-history <command>
@@ -311,9 +361,15 @@ devc credential github [--host HOST] --app-id ID --key FILE
 - For GitHub, `--create` registers a new App, see below. With `--app-id`
   and `--key`, devc checks that the App is installed on the workspace's
   repository with the Contents and Pull requests permissions set to write.
-- A credential the file has for the host is not replaced. The directory is
-  created with mode 700 and the file written with mode 600. Other settings
-  in it are kept, its formatting is not.
+- The directory is created with mode 700 and the file written with mode
+  600. Other settings in it are kept, its formatting is not.
+- When the file has a credential for the host, it is kept, and `devc
+  credential` checks it against the workspace's repository instead, with or
+  without `--create`. It reports that the credential covers the repository,
+  or what to change: the page adding the repository to the GitHub App's
+  installation, a `projects` pattern the project does not match, or a token
+  the token command no longer prints. Options asking for another credential
+  fail, as the file keeps one credential per host.
 
 - **GitLab**: `token_command` prints a token with the `api` scope. devc
   uses it to create a
@@ -415,6 +471,43 @@ longer allow. The error is shown when a session starts and logged to
 its tokens one at a time, so each repository has a single token. `devc rm`
 revokes the workspace's tokens.
 
+## Reviews
+
+`devc review` lists the open pull requests and merge requests of the
+workspace's repositories that request your review, on each host of its git
+remotes with a credential, see [GitHub and GitLab](#github-and-gitlab):
+
+- On GitHub, those with you among the requested reviewers, until you submit
+  a review. GitHub App tokens do not identify a person, so you are the
+  `user` of the host's `github` entry or, without it, the App's owner when
+  that is a user. Review requests for teams are not listed.
+- On GitLab, those with the credential's user among the reviewers.
+
+Titles and other text from the forge are printed without control
+characters, so they cannot drive the terminal.
+
+`devc review ID` reviews one in claude in the devcontainer: `#N` for a
+GitHub pull request, `!N` for a GitLab merge request, or `N` when the
+workspace has a credential for one forge only. The session's ID is derived
+from the host, repository and number, so `devc review ID` resumes the
+earlier review session when the workspace's Claude session volume has it,
+and starts one otherwise. The session is named `<workspace> review ID`.
+
+One devc process at a time runs a review session: `devc review ID` holds a
+lock on it in `~/.local/state/devc/reviews` while it runs, so the same review
+started in a second terminal fails instead of writing to the same session.
+Reviews of other pull or merge requests, and `devc claude` sessions, run
+alongside it. The lock does not cover a session resumed from the Claude apps
+with Remote Control. `devc rm` removes the locks with the workspace's Claude
+session volume.
+
+The first prompt names the pull or merge request, its branches and head
+commit, and how to read it with `gh` or `glab` and `git fetch` without
+changing the working tree. Its title, description, comments and code are
+written by others, so the session reads them as data instead of receiving
+them as your instructions. claude is asked not to push, approve, merge or
+post anything unless you ask, which the container's token would allow.
+
 ## Claude apps
 
 `devc remote` runs `claude remote-control` named after the workspace, so new
@@ -442,11 +535,11 @@ make fmt      # gofmt -s -w .
 | Path | Contents |
 | --- | --- |
 | `cmd/devc` | Command line entry point and bash completion |
-| `internal/project` | Workspace lifecycle: devcontainer CLI calls, provisioning, sessions |
+| `internal/project` | Workspace lifecycle: devcontainer CLI calls, provisioning, sessions and reviews |
 | `internal/container` | Container lookup and file extraction through the docker CLI |
 | `internal/share` | Files copied from the host home directory and the change watcher |
 | `internal/claude` | Claude settings overlay and claude command lines |
-| `internal/forge` | GitHub and GitLab detection, CLI installs, per-repository tokens, credential checks and GitHub App registration |
+| `internal/forge` | GitHub and GitLab detection, CLI installs, per-repository tokens, credential checks, GitHub App registration and pull and merge requests |
 | `internal/clipboard` | OSC 52 filter and host clipboard writes |
 | `internal/terminal` | Pseudo-terminal sessions on Linux |
 | `internal/release` | Checksum verified release downloads |

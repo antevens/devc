@@ -13,13 +13,14 @@
 ## Layout
 
 - `cmd/devc`: command dispatch, usage and bash completion template
-- `internal/project`: workspace lifecycle, provisioning and sessions
+- `internal/project`: workspace lifecycle, provisioning, sessions and
+  reviews
 - `internal/container`: container lookup and file extraction
 - `internal/share`: shared home directory files and the change watcher
 - `internal/claude`: Claude settings overlay, command lines and the
   session state volume
 - `internal/forge`: forge detection, gh/glab installs, per-repository tokens,
-  credential checks and GitHub App registration
+  credential checks, GitHub App registration and pull and merge requests
 - `internal/clipboard`: OSC 52 filter and host clipboard relay
 - `internal/terminal`: pseudo-terminal sessions on Linux
 - `internal/release`: checksum verified release downloads

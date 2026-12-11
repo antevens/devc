@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -122,7 +121,7 @@ func (fc *Client) appAuth(f Forge, app config.GitHub) (map[string]string, error)
 	if !ok || owner == "" || repo == "" || strings.Contains(repo, "/") {
 		return nil, fmt.Errorf("unexpected GitHub repository %q", f.Project)
 	}
-	jwt, err := appJWT(app.AppID, expandHome(app.PrivateKeyFile, fc.Home), time.Now())
+	jwt, err := appJWT(app.AppID, config.ExpandHome(app.PrivateKeyFile, fc.Home), time.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -183,8 +182,8 @@ func (fc *Client) notInstalled(ctx context.Context, f Forge, app config.GitHub, 
 		return fmt.Errorf("GitHub App %s is not installed on %s; get the App: %w", app.AppID, owner, err)
 	}
 	if registered.Owner.Login != "" && !strings.EqualFold(registered.Owner.Login, owner) {
-		return fmt.Errorf("GitHub App %s of %s is not installed on %s; install it from %s or, if it can only be installed on %s, register an App owned by %s (see devc help credential)",
-			app.AppID, registered.Owner.Login, owner, registered.HTMLURL, registered.Owner.Login, owner)
+		return fmt.Errorf("GitHub App %s of %s is not installed on %s; install it from %s if it may be installed on other accounts. An App only installable on %s cannot be, and devc uses one GitHub App per host",
+			app.AppID, registered.Owner.Login, owner, registered.HTMLURL, registered.Owner.Login)
 	}
 	return fmt.Errorf("GitHub App %s is not installed on %s; install it from %s", app.AppID, owner, registered.HTMLURL)
 }
@@ -257,12 +256,4 @@ func parseRSAKey(data []byte) (*rsa.PrivateKey, error) {
 		return nil, errors.New("not an RSA key")
 	}
 	return key, nil
-}
-
-// expandHome expands a leading ~/ in path.
-func expandHome(path, home string) string {
-	if rest, ok := strings.CutPrefix(path, "~/"); ok {
-		return filepath.Join(home, rest)
-	}
-	return path
 }

@@ -32,6 +32,12 @@ import (
 // History set, the host's bash history is copied in before cmd starts and
 // the commands typed in the container are appended to it after cmd ends.
 func (p *Project) Session(ctx context.Context, cmd []string) error {
+	return p.session(ctx, func(*container.Container) ([]string, error) { return cmd, nil })
+}
+
+// session runs a Session with the command that command returns for the
+// running, provisioned container.
+func (p *Project) session(ctx context.Context, command func(*container.Container) ([]string, error)) error {
 	c, err := container.Find(p.Workspace)
 	if err != nil {
 		return err
@@ -42,6 +48,10 @@ func (p *Project) Session(ctx context.Context, cmd []string) error {
 	} else {
 		forges, err = p.provision(ctx, c)
 	}
+	if err != nil {
+		return err
+	}
+	cmd, err := command(c)
 	if err != nil {
 		return err
 	}

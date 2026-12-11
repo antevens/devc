@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 
 	"github.com/antevens/devc/internal/xdg"
 )
@@ -52,6 +53,9 @@ type GitHub struct {
 	Host           string `json:"host"`
 	AppID          string `json:"app_id"`
 	PrivateKeyFile string `json:"private_key_file"`
+	// User is the GitHub login devc review lists review requests for. When
+	// unset, it is the App's owner if that is a user.
+	User string `json:"user,omitempty"`
 }
 
 // Path returns the path of the devc settings file.
@@ -79,6 +83,14 @@ func parse(path string, data []byte) (Settings, error) {
 		return s, fmt.Errorf("parse %s: %w", path, err)
 	}
 	return s, nil
+}
+
+// ExpandHome expands a leading ~/ in path to the home directory.
+func ExpandHome(path, home string) string {
+	if rest, ok := strings.CutPrefix(path, "~/"); ok {
+		return filepath.Join(home, rest)
+	}
+	return path
 }
 
 // GitLabFor returns the GitLab credential configured for host, nil if none
