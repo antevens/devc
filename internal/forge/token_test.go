@@ -646,7 +646,7 @@ func TestCheckGitHub(t *testing.T) {
 		{"owner/other", app, "GitHub App 1 is installed on owner without owner/other; add the repository at https://gh.example/settings/installations/7"},
 		{"org/other", app, "GitHub App 1 is installed on org without org/other; add the repository at https://gh.example/organizations/org/settings/installations/8"},
 		{"solo/repo", app, "GitHub App 1 is not installed on solo; install it from https://gh.example/apps/devc-solo"},
-		{"stranger/repo", app, "GitHub App 1 of Solo is not installed on stranger; install it from https://gh.example/apps/devc-solo or, if it can only be installed on Solo, register an App owned by stranger"},
+		{"stranger/repo", app, "GitHub App 1 of Solo is not installed on stranger; install it from https://gh.example/apps/devc-solo if it may be installed on other accounts. An App only installable on Solo cannot be, and devc uses one GitHub App per host"},
 		{"broken/repo", app, "find its installation on broken: GET"},
 		{"owner/repo", config.GitHub{Host: host, AppID: "1", PrivateKeyFile: filepath.Join(home, "missing.pem")}, "read GitHub App private key"},
 		{"group/sub/repo", app, "unexpected GitHub repository"},

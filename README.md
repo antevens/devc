@@ -361,9 +361,15 @@ devc credential github [--host HOST] --app-id ID --key FILE
 - For GitHub, `--create` registers a new App, see below. With `--app-id`
   and `--key`, devc checks that the App is installed on the workspace's
   repository with the Contents and Pull requests permissions set to write.
-- A credential the file has for the host is not replaced. The directory is
-  created with mode 700 and the file written with mode 600. Other settings
-  in it are kept, its formatting is not.
+- The directory is created with mode 700 and the file written with mode
+  600. Other settings in it are kept, its formatting is not.
+- When the file has a credential for the host, it is kept, and `devc
+  credential` checks it against the workspace's repository instead, with or
+  without `--create`. It reports that the credential covers the repository,
+  or what to change: the page adding the repository to the GitHub App's
+  installation, a `projects` pattern the project does not match, or a token
+  the token command no longer prints. Options asking for another credential
+  fail, as the file keeps one credential per host.
 
 - **GitLab**: `token_command` prints a token with the `api` scope. devc
   uses it to create a

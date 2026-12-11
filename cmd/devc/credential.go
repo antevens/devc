@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -26,10 +27,14 @@ Add the credential devc creates repository tokens with to
 ~/.config/devc/config.json, for the host of one of the workspace's git
 remotes. Without --host it is the first remote, origin first, on a known
 host of the forge, else the first on a host of no known forge. The
-credential is checked against the remote's repository before it is added,
-and a credential the file has for the host is not replaced. The directory is
-created with mode 700 and the file written with mode 600; other settings in
-it are kept, its formatting is not.
+credential is checked against the remote's repository before it is added.
+The directory is created with mode 700 and the file written with mode 600;
+other settings in it are kept, its formatting is not.
+
+When the file has a credential for the host, devc credential keeps it and
+checks it against the remote's repository instead: it reports that the
+credential covers the repository, or what to change, such as the page
+adding the repository to a GitHub App's installation.
 
 The credential stays on the host. Containers of workspaces with a remote on
 the host get tokens created with it, limited to their repositories.
@@ -123,8 +128,18 @@ func (l *stringList) Set(value string) error {
 	return nil
 }
 
+// credentialOptions are the options of devc credential.
+type credentialOptions struct {
+	tokenCommand string
+	projects     []string
+	create       bool
+	appID        string
+	keyFile      string
+}
+
 // credential adds the GitLab or GitHub credential for the host of one of
-// the workspace's git remotes to the devc settings, after checking it.
+// the workspace's git remotes to the devc settings, after checking it. When
+// the settings have a credential for the host, it checks that one instead.
 func credential(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("credential: missing gitlab or github, see devc help credential")
@@ -138,17 +153,16 @@ func credential(ctx context.Context, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("credential", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	host := flags.String("host", "", "")
-	var tokenCommand, appID, keyFile string
+	var opts credentialOptions
 	var projects stringList
-	var create bool
 	switch kind {
 	case forge.GitLab:
-		flags.StringVar(&tokenCommand, "token-command", "", "")
+		flags.StringVar(&opts.tokenCommand, "token-command", "", "")
 		flags.Var(&projects, "project", "")
 	case forge.GitHub:
-		flags.BoolVar(&create, "create", false, "")
-		flags.StringVar(&appID, "app-id", "", "")
-		flags.StringVar(&keyFile, "key", "", "")
+		flags.BoolVar(&opts.create, "create", false, "")
+		flags.StringVar(&opts.appID, "app-id", "", "")
+		flags.StringVar(&opts.keyFile, "key", "", "")
 	default:
 		return fmt.Errorf("credential: unknown forge %s, want gitlab or github", args[0])
 	}
@@ -163,15 +177,18 @@ func credential(ctx context.Context, args []string, out io.Writer) error {
 	if flags.NArg() > 0 {
 		return fmt.Errorf("credential: unexpected argument %s", flags.Arg(0))
 	}
-	switch {
-	case create && (appID != "" || keyFile != ""):
+	opts.projects = projects
+	if opts.create && (opts.appID != "" || opts.keyFile != "") {
 		return errors.New("credential: --create registers a new GitHub App, it takes no --app-id or --key")
-	case kind == forge.GitHub && !create && (appID == "" || keyFile == ""):
-		return errors.New("credential: github needs --create, or --app-id and --key, see devc help credential")
 	}
-	for _, pattern := range projects {
+	for _, pattern := range opts.projects {
 		if _, err := path.Match(pattern, ""); err != nil {
 			return fmt.Errorf("credential: --project %s: %w", pattern, err)
+		}
+	}
+	if opts.keyFile != "" && !strings.HasPrefix(opts.keyFile, "~/") {
+		if opts.keyFile, err = filepath.Abs(opts.keyFile); err != nil {
+			return err
 		}
 	}
 
@@ -189,14 +206,15 @@ func credential(ctx context.Context, args []string, out io.Writer) error {
 		return fmt.Errorf("credential: %s has no git remote on %s, or %s is not a %s host", p.Workspace, *host, *host, kind)
 	case !ok:
 		return fmt.Errorf("credential: %s has no git remote that can be on a %s host", p.Workspace, kind)
-	case p.Settings.GitLabFor(f.Host) != nil || p.Settings.GitHubFor(f.Host) != nil:
-		return fmt.Errorf("credential: %s has a credential for %s", config.Path(home), f.Host)
+	}
+	fc := forge.NewClient(p.Settings, home, p.Workspace)
+	if p.Settings.GitLabFor(f.Host) != nil || p.Settings.GitHubFor(f.Host) != nil {
+		return checkExisting(ctx, fc, f, opts, home, out)
 	}
 
-	fc := forge.NewClient(p.Settings, home, p.Workspace)
 	switch kind {
 	case forge.GitLab:
-		c := config.GitLab{Host: f.Host, TokenCommand: tokenCommand, Projects: projects}
+		c := config.GitLab{Host: f.Host, TokenCommand: opts.tokenCommand, Projects: opts.projects}
 		if c.TokenCommand == "" {
 			c.TokenCommand = "glab config get token --host " + f.Host
 		}
@@ -208,15 +226,13 @@ func credential(ctx context.Context, args []string, out io.Writer) error {
 		}
 		err = config.AddGitLab(home, c)
 	case forge.GitHub:
-		if create {
+		if opts.create {
 			return createGitHubApp(ctx, fc, f, home, out)
 		}
-		if !strings.HasPrefix(keyFile, "~/") {
-			if keyFile, err = filepath.Abs(keyFile); err != nil {
-				return err
-			}
+		if opts.appID == "" || opts.keyFile == "" {
+			return errors.New("credential: github needs --create, or --app-id and --key, see devc help credential")
 		}
-		app := config.GitHub{Host: f.Host, AppID: appID, PrivateKeyFile: keyFile}
+		app := config.GitHub{Host: f.Host, AppID: opts.appID, PrivateKeyFile: opts.keyFile}
 		if err := fc.CheckGitHub(ctx, f, app); err != nil {
 			return err
 		}
@@ -227,6 +243,45 @@ func credential(ctx context.Context, args []string, out io.Writer) error {
 	}
 	_, err = fmt.Fprintf(out, "Added the %s credential for %s to %s\n", kind, f.Host, config.Path(home))
 	return err
+}
+
+// checkExisting checks the credential the settings have for the forge's
+// host, which devc credential keeps, against the forge's repository and
+// reports to out that it covers it. It fails when the credential does not
+// cover the repository, naming what to change, or when opts ask for another
+// credential.
+func checkExisting(ctx context.Context, fc *forge.Client, f forge.Forge, opts credentialOptions, home string, out io.Writer) error {
+	file := config.Path(home)
+	var name string
+	var other bool
+	var checkErr error
+	if app := fc.Settings.GitHubFor(f.Host); app != nil {
+		name = "GitHub App " + app.AppID
+		other = opts.appID != "" && opts.appID != app.AppID ||
+			opts.keyFile != "" && config.ExpandHome(opts.keyFile, home) != config.ExpandHome(app.PrivateKeyFile, home)
+		checkErr = fc.CheckGitHub(ctx, f, *app)
+	} else {
+		c := fc.Settings.GitLabFor(f.Host)
+		name = "gitlab credential"
+		other = opts.tokenCommand != "" && opts.tokenCommand != c.TokenCommand ||
+			len(opts.projects) > 0 && !slices.Equal(opts.projects, c.Projects)
+		if len(c.Projects) > 0 && !c.Allows(f.Project) {
+			checkErr = fmt.Errorf("%s matches none of its projects; add a pattern matching it", f.Project)
+		} else {
+			checkErr = fc.CheckGitLab(ctx, f, *c)
+		}
+	}
+
+	var errs []error
+	if checkErr != nil {
+		errs = append(errs, fmt.Errorf("credential: the %s for %s in %s does not cover %s: %w", name, f.Host, file, f.Project, checkErr))
+	} else if _, err := fmt.Fprintf(out, "The %s for %s in %s covers %s\n", name, f.Host, file, f.Project); err != nil {
+		errs = append(errs, err)
+	}
+	if other {
+		errs = append(errs, fmt.Errorf("credential: %s keeps its %s for %s; edit the file to use another", file, name, f.Host))
+	}
+	return errors.Join(errs...)
 }
 
 // installCheckInterval is how often createGitHubApp checks whether the App
