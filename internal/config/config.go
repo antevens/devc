@@ -53,8 +53,8 @@ type GitHub struct {
 	Host           string `json:"host"`
 	AppID          string `json:"app_id"`
 	PrivateKeyFile string `json:"private_key_file"`
-	// User is the GitHub login devc review lists review requests for. When
-	// unset, it is the App's owner if that is a user.
+	// User is the GitHub login devc review lists pull requests and review
+	// requests for. When unset, it is the App's owner if that is a user.
 	User string `json:"user,omitempty"`
 }
 

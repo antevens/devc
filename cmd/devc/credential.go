@@ -109,7 +109,8 @@ The settings written by hand:
   }
 
 The optional user of a github entry is the GitHub login devc review lists
-review requests for; without it, the App's owner when that is a user.
+pull requests and review requests for; without it, the App's owner when
+that is a user.
 
 GitLab hosts without gitlab in their name are only recognised with an entry.
 When a session starts, and on devc up, devc names each repository of the

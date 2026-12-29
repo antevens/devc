@@ -84,12 +84,15 @@ func githubReviewClient(t *testing.T, g *fakeGitHubPulls, user string) (*Client,
 	return fc, Forge{Kind: GitHub, Host: host, Project: "owner/repo"}
 }
 
-func TestGitHubReviewRequests(t *testing.T) {
+func TestGitHubChanges(t *testing.T) {
 	g := &fakeGitHubPulls{ownerType: "User"}
 	for n := 1; n <= 150; n++ {
 		switch n {
 		case 7:
 			g.pulls = append(g.pulls, githubPullJSON(n, "requested", "bob", "me"))
+		case 30:
+			g.pulls = append(g.pulls, githubPullJSON(n, "mine", "bob"))
+			g.pulls[len(g.pulls)-1]["user"] = map[string]any{"login": "ME"}
 		case 120:
 			g.pulls = append(g.pulls, githubPullJSON(n, "requested later"))
 			g.pulls[len(g.pulls)-1]["requested_reviewers"] = []map[string]any{{"login": "ME"}}
@@ -99,25 +102,35 @@ func TestGitHubReviewRequests(t *testing.T) {
 	}
 	fc, f := githubReviewClient(t, g, "")
 
-	changes, err := fc.ReviewRequests(context.Background(), f)
+	changes, err := fc.Changes(context.Background(), f)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(changes) != 2 || changes[0].Number != 7 || changes[1].Number != 120 {
-		t.Fatalf("changes = %+v", changes)
+	var got []string
+	for _, c := range changes {
+		got = append(got, fmt.Sprintf("%s %s", c.Ref(), c.Role))
 	}
-	want := Change{Forge: f, Number: 7, Title: "requested", Author: "alice", Source: "feature", Target: "main", SHA: "abc123",
+	if want := []string{"#120 reviewer", "#30 author", "#7 reviewer"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("changes = %v, want %v", got, want)
+	}
+	want := Change{Forge: f, Role: Reviewer, Number: 7, Title: "requested", Author: "alice", Source: "feature", Target: "main", SHA: "abc123",
 		URL: "https://gh.example/owner/repo/pull/7", State: "open"}
-	if !reflect.DeepEqual(changes[0], want) || changes[0].Ref() != "#7" {
-		t.Errorf("change = %+v, want %+v", changes[0], want)
+	if !reflect.DeepEqual(changes[2], want) {
+		t.Errorf("change = %+v, want %+v", changes[2], want)
 	}
 	if !reflect.DeepEqual(g.pages, []string{"1", "2"}) {
 		t.Errorf("pages = %v", g.pages)
 	}
 
 	change, err := fc.Change(context.Background(), f, 120)
-	if err != nil || change.Title != "requested later" || !change.Draft {
+	if err != nil || change.Title != "requested later" || !change.Draft || change.Role != Reviewer {
 		t.Errorf("Change(120) = %+v, %v", change, err)
+	}
+	if change, err := fc.Change(context.Background(), f, 30); err != nil || change.Role != Author {
+		t.Errorf("Change(30) = %+v, %v", change, err)
+	}
+	if change, err := fc.Change(context.Background(), f, 1); err != nil || change.Role != Reviewer {
+		t.Errorf("Change(1) = %+v, %v", change, err)
 	}
 	if _, err := fc.Change(context.Background(), f, 999); err == nil || err.Error() != "owner/repo has no #999" {
 		t.Errorf("Change(999): %v", err)
@@ -127,40 +140,71 @@ func TestGitHubReviewRequests(t *testing.T) {
 func TestGitHubReviewUser(t *testing.T) {
 	g := &fakeGitHubPulls{ownerType: "Organization", pulls: []map[string]any{githubPullJSON(3, "for carol", "carol")}}
 	fc, f := githubReviewClient(t, g, "")
-	if _, err := fc.ReviewRequests(context.Background(), f); err == nil || !strings.Contains(err.Error(), "set user in the github entry") {
+	if _, err := fc.Changes(context.Background(), f); err == nil || !strings.Contains(err.Error(), "set user in the github entry") {
 		t.Errorf("App of an organization without user: %v", err)
 	}
+	if _, err := fc.Change(context.Background(), f, 3); err == nil || !strings.Contains(err.Error(), "set user in the github entry") {
+		t.Errorf("Change of an App of an organization without user: %v", err)
+	}
 	fc, f = githubReviewClient(t, g, "carol")
-	if changes, err := fc.ReviewRequests(context.Background(), f); err != nil || len(changes) != 1 || changes[0].Number != 3 {
+	if changes, err := fc.Changes(context.Background(), f); err != nil || len(changes) != 1 || changes[0].Number != 3 {
 		t.Errorf("configured user: %+v, %v", changes, err)
 	}
 }
 
-func TestGitLabReviewRequests(t *testing.T) {
-	fc, f, g := gitlabClient(t)
-	mr := map[string]any{
-		"iid": 12, "title": "Fix it", "web_url": "https://gl.example/group/repo/-/merge_requests/12", "state": "opened",
-		"draft": false, "sha": "def456", "source_branch": "fix", "target_branch": "main", "author": map[string]any{"username": "dave"},
+// gitlabMRJSON returns a merge request of the fake GitLab by author, with
+// the reviewers.
+func gitlabMRJSON(iid int, author string, reviewers ...string) map[string]any {
+	requested := []map[string]any{}
+	for _, r := range reviewers {
+		requested = append(requested, map[string]any{"username": r})
 	}
-	g.set(func() { g.mergeRequests = []map[string]any{mr} })
+	return map[string]any{
+		"iid": iid, "title": fmt.Sprintf("Fix %d", iid), "web_url": fmt.Sprintf("https://gl.example/group/repo/-/merge_requests/%d", iid),
+		"state": "opened", "draft": false, "sha": "def456", "source_branch": "fix", "target_branch": "main",
+		"author": map[string]any{"username": author}, "reviewers": requested,
+	}
+}
 
-	changes, err := fc.ReviewRequests(context.Background(), f)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := Change{Forge: f, Number: 12, Title: "Fix it", Author: "dave", Source: "fix", Target: "main", SHA: "def456",
-		URL: "https://gl.example/group/repo/-/merge_requests/12", State: "opened"}
-	if len(changes) != 1 || !reflect.DeepEqual(changes[0], want) || changes[0].Ref() != "!12" {
-		t.Errorf("changes = %+v", changes)
-	}
+func TestGitLabChanges(t *testing.T) {
+	fc, f, g := gitlabClient(t)
 	g.set(func() {
-		if len(g.mrQueries) != 1 || g.mrQueries[0].Get("reviewer_username") != "me" || g.mrQueries[0].Get("state") != "opened" {
-			t.Errorf("queries = %v", g.mrQueries)
+		g.mergeRequests = []map[string]any{
+			gitlabMRJSON(20, "me"), gitlabMRJSON(15, "me", "me"), gitlabMRJSON(12, "dave", "me"), gitlabMRJSON(9, "dave", "erin"),
 		}
 	})
 
-	if change, err := fc.Change(context.Background(), f, 12); err != nil || change.Source != "fix" {
+	changes, err := fc.Changes(context.Background(), f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, c := range changes {
+		got = append(got, fmt.Sprintf("%s %s", c.Ref(), c.Role))
+	}
+	if want := []string{"!20 author", "!15 author", "!12 reviewer"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("changes = %v, want %v", got, want)
+	}
+	want := Change{Forge: f, Role: Reviewer, Number: 12, Title: "Fix 12", Author: "dave", Source: "fix", Target: "main", SHA: "def456",
+		URL: "https://gl.example/group/repo/-/merge_requests/12", State: "opened"}
+	if !reflect.DeepEqual(changes[2], want) {
+		t.Errorf("change = %+v, want %+v", changes[2], want)
+	}
+	g.set(func() {
+		var filters []string
+		for _, q := range g.mrQueries {
+			filters = append(filters, fmt.Sprintf("%s author=%s reviewer=%s", q.Get("state"), q.Get("author_username"), q.Get("reviewer_username")))
+		}
+		if want := []string{"opened author=me reviewer=", "opened author= reviewer=me"}; !reflect.DeepEqual(filters, want) {
+			t.Errorf("queries = %v, want %v", filters, want)
+		}
+	})
+
+	if change, err := fc.Change(context.Background(), f, 12); err != nil || change.Source != "fix" || change.Role != Reviewer {
 		t.Errorf("Change(12) = %+v, %v", change, err)
+	}
+	if change, err := fc.Change(context.Background(), f, 20); err != nil || change.Role != Author {
+		t.Errorf("Change(20) = %+v, %v", change, err)
 	}
 	if _, err := fc.Change(context.Background(), f, 13); err == nil || err.Error() != "group/repo has no !13" {
 		t.Errorf("Change(13): %v", err)
@@ -171,7 +215,7 @@ func TestReviewWithoutCredential(t *testing.T) {
 	fc := NewClient(config.Settings{}, t.TempDir(), "/src/repo")
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	for _, f := range []Forge{{Kind: GitHub, Host: "github.com", Project: "o/r"}, {Kind: GitLab, Host: "gitlab.com", Project: "g/r"}} {
-		if _, err := fc.ReviewRequests(context.Background(), f); err == nil || !strings.Contains(err.Error(), "no credential for") {
+		if _, err := fc.Changes(context.Background(), f); err == nil || !strings.Contains(err.Error(), "no credential for") {
 			t.Errorf("%s: %v", f.Host, err)
 		}
 	}

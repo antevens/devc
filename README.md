@@ -34,7 +34,8 @@ Optional:
 
 gh and glab are optional on the host only: devc installs them in containers
 from their release archives, verified against their published checksums,
-and creates tokens and lists reviews with the GitHub and GitLab APIs.
+and creates tokens and lists pull and merge requests with the GitHub and
+GitLab APIs.
 
 ### Building devc
 
@@ -103,8 +104,10 @@ devc init          Copy the shared config into .devcontainer/ to customise it
 devc credential gitlab|github [options]
                    Add the credential repository tokens are created with for a
                    host of the workspace's git remotes, see devc help credential
-devc review [ID]   List the open pull and merge requests requesting your review, or
-                   review the one of ID, #N on GitHub or !N on GitLab, in claude
+devc review | pr | mr [ID]
+                   List the open pull and merge requests requesting your review
+                   or authored by you, or review the one of ID, #N on GitHub or
+                   !N on GitLab, in claude, or work on it when it is yours
 devc ls            List all devcontainers with their IDs and names
 
 devc --no-history <command>
@@ -533,25 +536,31 @@ revokes the workspace's tokens.
 
 ## Reviews
 
-`devc review` lists the open pull requests and merge requests of the
-workspace's repositories that request your review, on each host of its git
-remotes with a credential, see [GitHub and GitLab](#github-and-gitlab):
+`devc review`, or its aliases `devc pr` and `devc mr`, lists the open pull
+requests and merge requests of the workspace's repositories that request
+your review or that you authored, newest first, on each host of its git
+remotes with a credential, see [GitHub and GitLab](#github-and-gitlab).
+The ROLE column is `author` for yours and `reviewer` for the others.
 
-- On GitHub, those with you among the requested reviewers, until you submit
-  a review. GitHub App tokens do not identify a person, so you are the
-  `user` of the host's `github` entry or, without it, the App's owner when
-  that is a user. Review requests for teams are not listed.
-- On GitLab, those with the credential's user among the reviewers.
+- On GitHub, those you authored and those with you among the requested
+  reviewers, until you submit a review. GitHub App tokens do not identify a
+  person, so you are the `user` of the host's `github` entry or, without
+  it, the App's owner when that is a user. Review requests for teams are
+  not listed.
+- On GitLab, those the credential's user authored or has among the
+  reviewers.
 
 Titles and other text from the forge are printed without control
 characters, so they cannot drive the terminal.
 
-`devc review ID` reviews one in claude in the devcontainer: `#N` for a
-GitHub pull request, `!N` for a GitLab merge request, or `N` when the
-workspace has a credential for one forge only. The session's ID is derived
+`devc review ID` runs a session on one in claude in the devcontainer: `#N`
+for a GitHub pull request, `!N` for a GitLab merge request, or `N` when the
+workspace has a credential for one forge only. It reviews the pull or merge
+request, or works on it when you authored it. The session's ID is derived
 from the host, repository and number, so `devc review ID` resumes the
-earlier review session when the workspace's Claude session volume has it,
-and starts one otherwise. The session is named `<workspace> review ID`.
+earlier session when the workspace's Claude session volume has it, and
+starts one otherwise. The session is named `<workspace> review ID`, or
+`<workspace> work on ID` for yours.
 
 One devc process at a time runs a review session: `devc review ID` holds a
 lock on it in `~/.local/state/devc/reviews` while it runs, so the same review
@@ -561,12 +570,23 @@ alongside it. The lock does not cover a session resumed from the Claude apps
 with Remote Control. `devc rm` removes the locks with the workspace's Claude
 session volume.
 
-The first prompt names the pull or merge request, its branches and head
-commit, and how to read it with `gh` or `glab` and `git fetch` without
-changing the working tree. Its title, description, comments and code are
-written by others, so the session reads them as data instead of receiving
-them as your instructions. claude is asked not to push, approve, merge or
-post anything unless you ask, which the container's token would allow.
+The first prompt of a review names the pull or merge request, its
+branches and head commit, and how to read it with `gh` or `glab` and
+`git fetch` without changing the working tree. Its title, description,
+comments and code are written by others, so the session reads them as data
+instead of receiving them as your instructions. claude is asked not to
+push, approve, merge or post anything unless you ask, which the container's
+token would allow.
+
+The first prompt of a session on your own pull or merge request names it
+the same way, with how to read its comments on lines of code and its CI
+status. claude is asked to summarize the unresolved review comments and
+failing checks and ask which to address, then to switch to its source
+branch, asking first when the working tree has uncommitted changes, and add
+commits without rewriting its history. The workspace is shared with the
+host, so the switch changes the branch checked out on the host. Comments
+are read as data, and claude is asked not to push, merge or post anything
+unless you ask.
 
 ## Claude apps
 
