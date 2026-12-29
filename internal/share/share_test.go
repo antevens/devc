@@ -133,7 +133,11 @@ func TestWatch(t *testing.T) {
 	home := t.TempDir()
 	dotfiles := filepath.Join(home, "dotfiles")
 	claude := filepath.Join(home, ".claude")
-	for _, dir := range []string{dotfiles, filepath.Join(claude, "projects"), filepath.Join(home, ".ai")} {
+	skills := filepath.Join(dotfiles, "skills")
+	for _, dir := range []string{
+		filepath.Join(skills, "synced"), filepath.Join(skills, "mine"),
+		filepath.Join(claude, "projects"), filepath.Join(home, ".ai"),
+	} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -143,6 +147,9 @@ func TestWatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(settings, filepath.Join(claude, "settings.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(skills, filepath.Join(claude, "skills")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -174,12 +181,20 @@ func TestWatch(t *testing.T) {
 	// A symlink target outside the tree is watched.
 	write(settings)
 	expect(".claude")
+	write(filepath.Join(skills, "mine", "SKILL.md"))
+	expect(".claude")
 	write(filepath.Join(home, ".ai", "prefs.md"))
 	expect(".ai")
 
-	// Skipped entries are not.
+	// Skipped entries are not, at any depth and behind symlinks, including
+	// ones created later.
 	write(filepath.Join(claude, "projects", "session.jsonl"))
 	write(filepath.Join(claude, "history.jsonl"))
+	write(filepath.Join(skills, "synced", "SKILL.md"))
+	if err := os.Mkdir(filepath.Join(skills, ".trash"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(skills, ".trash", "SKILL.md"))
 	select {
 	case got := <-changed:
 		t.Errorf("change reported for skipped entries in %s", got)

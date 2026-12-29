@@ -28,21 +28,26 @@ import (
 // container and re-copied when it changes.
 type Tree struct {
 	Name string
-	// Skip lists top-level entries that are not copied.
+	// Skip lists entries that are not copied, with everything inside them,
+	// as slash separated paths relative to the tree.
 	Skip map[string]bool
 }
 
 // Trees are copied with symlinks dereferenced.
 var Trees = []Tree{
 	{
-		// Per-machine session state is not copied.
 		Name: ".claude",
 		Skip: map[string]bool{
+			// Per-machine session state.
 			"backups": true, "cache": true, "debug": true, "file-history": true,
 			"history.jsonl": true, "ide": true, "logs": true, "paste-cache": true,
 			"plans": true, "projects": true, "session-env": true, "sessions": true,
 			"shell-snapshots": true, "statsig": true, "tasks": true, "telemetry": true,
 			"todos": true,
+			// Skills and plugins Claude Code syncs from claude.ai itself, and
+			// the old versions it moves aside.
+			"plugins/.trash": true, "plugins/synced": true,
+			"skills/.staging": true, "skills/.trash": true, "skills/synced": true,
 		},
 	},
 	{Name: ".ai"},

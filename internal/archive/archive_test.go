@@ -14,7 +14,7 @@ func TestAddTree(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "src")
 	dotfiles := filepath.Join(dir, "dotfiles")
-	for _, d := range []string{src + "/projects", src + "/agents", dotfiles} {
+	for _, d := range []string{src + "/projects", src + "/agents", dotfiles + "/skills/synced/s", dotfiles + "/skills/mine"} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -34,12 +34,15 @@ func TestAddTree(t *testing.T) {
 	write(src+"/projects/session.jsonl", "skipped")
 	write(src+"/agents/a.md", "agent")
 	write(dotfiles+"/settings.json", "linked")
+	write(dotfiles+"/skills/synced/s/SKILL.md", "skipped")
+	write(dotfiles+"/skills/mine/SKILL.md", "skill")
 	symlink(dotfiles+"/settings.json", src+"/settings.json")
+	symlink(dotfiles+"/skills", src+"/skills")
 	symlink(src, src+"/agents/loop")
 	symlink(dir+"/missing", src+"/broken")
 
 	a := New(0, 0)
-	if err := a.AddTree(".claude", src, map[string]bool{"projects": true}); err != nil {
+	if err := a.AddTree(".claude", src, map[string]bool{"projects": true, "skills/synced": true}); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.AddTree(".absent", filepath.Join(dir, "absent"), nil); err != nil {
@@ -48,11 +51,14 @@ func TestAddTree(t *testing.T) {
 	a.AddFile("opt/devc/run", []byte("run"), 0o755)
 
 	want := map[string]string{
-		".claude/":              "",
-		".claude/agents/":       "",
-		".claude/agents/a.md":   "agent",
-		".claude/settings.json": "linked",
-		"opt/devc/run":          "run",
+		".claude/":                     "",
+		".claude/agents/":              "",
+		".claude/agents/a.md":          "agent",
+		".claude/settings.json":        "linked",
+		".claude/skills/":              "",
+		".claude/skills/mine/":         "",
+		".claude/skills/mine/SKILL.md": "skill",
+		"opt/devc/run":                 "run",
 	}
 	if got := entries(t, a); !reflect.DeepEqual(got, want) {
 		t.Errorf("entries = %v, want %v", got, want)

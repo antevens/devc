@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
 	"sync"
 	"time"
@@ -19,15 +20,31 @@ type Watcher struct {
 	fs       *fsnotify.Watcher
 	log      *slog.Logger
 	onChange func(Tree)
-	// dirs maps each watched directory to the tree it belongs to.
-	dirs map[string]Tree
-	// roots maps the real path of each tree to the tree.
-	roots map[string]Tree
+	// dirs maps each watched directory to its place in a tree.
+	dirs map[string]treeDir
 
 	mu      sync.Mutex
 	pending map[string]*time.Timer
 	running sync.Mutex
 	done    chan struct{}
+}
+
+// treeDir is a place in a tree.
+type treeDir struct {
+	tree Tree
+	// name is the path relative to the tree, slash separated, "." for the
+	// tree itself.
+	name string
+}
+
+// child returns the place of rel, a slash separated path relative to d.
+func (d treeDir) child(rel string) treeDir {
+	return treeDir{tree: d.tree, name: path.Join(d.name, rel)}
+}
+
+// skipped reports whether the tree does not share the entry at d.
+func (d treeDir) skipped() bool {
+	return d.tree.Skip[d.name]
 }
 
 // Watch starts calling onChange for each of Trees that changes, once no
@@ -42,8 +59,7 @@ func Watch(home string, log *slog.Logger, onChange func(Tree)) (*Watcher, error)
 		fs:       fsw,
 		log:      log,
 		onChange: onChange,
-		dirs:     map[string]Tree{},
-		roots:    map[string]Tree{},
+		dirs:     map[string]treeDir{},
 		pending:  map[string]*time.Timer{},
 		done:     make(chan struct{}),
 	}
@@ -52,8 +68,7 @@ func Watch(home string, log *slog.Logger, onChange func(Tree)) (*Watcher, error)
 		if err != nil {
 			continue
 		}
-		w.roots[root] = t
-		w.add(root, t)
+		w.add(root, treeDir{tree: t, name: "."})
 	}
 	go w.loop()
 	return w, nil
@@ -72,42 +87,49 @@ func (w *Watcher) Close() error {
 	return err
 }
 
-// add watches dir, its subdirectories and the targets of symlinks in them
-// for changes to t.
-func (w *Watcher) add(dir string, t Tree) {
-	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+// add watches dir, at its place in a tree, its subdirectories and the
+// targets of symlinks in them, leaving out the entries the tree skips.
+func (w *Watcher) add(dir string, at treeDir) {
+	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
-		if w.skipped(path) {
+		rel, err := filepath.Rel(dir, p)
+		if err != nil {
+			w.log.Warn("watch", "path", p, "err", err)
+			return nil
+		}
+		place := at.child(filepath.ToSlash(rel))
+		if place.skipped() {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
 			return nil
 		}
 		if d.Type()&fs.ModeSymlink != 0 {
-			w.addTarget(path, t)
+			w.addTarget(p, place)
 			return nil
 		}
 		if !d.IsDir() {
 			return nil
 		}
-		if _, ok := w.dirs[path]; ok {
+		if _, ok := w.dirs[p]; ok {
 			return filepath.SkipDir
 		}
-		if err := w.fs.Add(path); err != nil {
-			w.log.Warn("watch", "path", path, "err", err)
+		if err := w.fs.Add(p); err != nil {
+			w.log.Warn("watch", "path", p, "err", err)
 			return filepath.SkipDir
 		}
-		w.dirs[path] = t
+		w.dirs[p] = place
 		return nil
 	})
 }
 
-// addTarget watches the target of the symlink at path: a directory tree, or
-// the directory holding a file.
-func (w *Watcher) addTarget(path string, t Tree) {
-	target, err := filepath.EvalSymlinks(path)
+// addTarget watches the target of the symlink at p, at its place in a tree:
+// a directory tree, or the directory holding a file, which stands in for the
+// directory of the symlink.
+func (w *Watcher) addTarget(p string, at treeDir) {
+	target, err := filepath.EvalSymlinks(p)
 	if err != nil {
 		return
 	}
@@ -116,7 +138,7 @@ func (w *Watcher) addTarget(path string, t Tree) {
 		return
 	}
 	if info.IsDir() {
-		w.add(target, t)
+		w.add(target, at)
 		return
 	}
 	dir := filepath.Dir(target)
@@ -127,14 +149,7 @@ func (w *Watcher) addTarget(path string, t Tree) {
 		w.log.Warn("watch", "path", dir, "err", err)
 		return
 	}
-	w.dirs[dir] = t
-}
-
-// skipped reports whether path is a top-level entry of a tree that is not
-// shared.
-func (w *Watcher) skipped(path string) bool {
-	t, ok := w.roots[filepath.Dir(path)]
-	return ok && t.Skip[filepath.Base(path)]
+	w.dirs[dir] = treeDir{tree: at.tree, name: path.Dir(at.name)}
 }
 
 func (w *Watcher) loop() {
@@ -145,16 +160,20 @@ func (w *Watcher) loop() {
 			if !ok {
 				return
 			}
-			t, ok := w.dirs[filepath.Dir(event.Name)]
-			if !ok || w.skipped(event.Name) {
+			dir, ok := w.dirs[filepath.Dir(event.Name)]
+			if !ok {
+				continue
+			}
+			place := dir.child(filepath.Base(event.Name))
+			if place.skipped() {
 				continue
 			}
 			if event.Has(fsnotify.Create) {
 				if info, err := os.Stat(event.Name); err == nil && info.IsDir() {
-					w.add(event.Name, t)
+					w.add(event.Name, place)
 				}
 			}
-			w.schedule(t)
+			w.schedule(place.tree)
 		case err, ok := <-w.fs.Errors:
 			if !ok {
 				return

@@ -372,3 +372,79 @@ func TestArchiveHomeScript(t *testing.T) {
 		t.Errorf("no entries: got %d bytes, %v; want none", len(out), err)
 	}
 }
+
+// TestArchiveHomeScriptExcludes runs the container's archive script with
+// excluded paths on the host.
+func TestArchiveHomeScriptExcludes(t *testing.T) {
+	for _, cmd := range []string{"bash", "tar"} {
+		if _, err := exec.LookPath(cmd); err != nil {
+			t.Skipf("%s not installed", cmd)
+		}
+	}
+	home := t.TempDir()
+	for name, data := range map[string]string{
+		".claude/skills/mine/SKILL.md":      "mine",
+		".claude/skills/.hidden/SKILL.md":   "hidden",
+		".claude/skills/synced/s/SKILL.md":  "synced",
+		".claude/skills/.trash/1/SKILL.md":  "trash",
+		".claude/agents/synced/a.md":        "agent",
+		".claude/elsewhere/synced/SKILL.md": "linked",
+	} {
+		p := filepath.Join(home, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A symlink holding an excluded path is archived as the symlink.
+	if err := os.Symlink(filepath.Join(home, ".claude/elsewhere"), filepath.Join(home, ".claude/linked")); err != nil {
+		t.Fatal(err)
+	}
+	entries := []string{".claude/skills", ".claude/agents", ".claude/linked", ".claude/excluded"}
+	args := []string{
+		"-c", string(assets.ArchiveHome), "archive-home",
+		"-x", ".claude/skills/synced", "-x", ".claude/skills/.trash",
+		"-x", ".claude/linked/synced", "-x", ".claude/excluded", home,
+	}
+	out, err := exec.Command("bash", append(args, entries...)...).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := readFiles(bytes.NewReader(out), entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for name, f := range files {
+		got[name] = string(f.data) + f.other
+	}
+	want := map[string]string{
+		".claude/skills/mine/SKILL.md":    "mine",
+		".claude/skills/.hidden/SKILL.md": "hidden",
+		".claude/agents/synced/a.md":      "agent",
+		".claude/linked":                  "a symlink",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("files = %v, want %v", got, want)
+	}
+}
+
+func TestSkippedIn(t *testing.T) {
+	tests := []struct {
+		entry string
+		want  []string
+	}{
+		{".claude/skills", []string{".staging", ".trash", "synced"}},
+		{".claude/plugins", []string{".trash", "synced"}},
+		{".claude/agents", nil},
+		{".claude/skills/synced", nil},
+		{".ai", nil},
+	}
+	for _, tt := range tests {
+		if got := skippedIn(tt.entry); !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("skippedIn(%q) = %q, want %q", tt.entry, got, tt.want)
+		}
+	}
+}

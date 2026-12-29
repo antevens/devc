@@ -75,7 +75,7 @@ type file struct {
 // host and the container, sorted by name, and notes on the files that
 // differ but are not compared: files larger than 1 MiB and entries that are
 // not regular files in the container. Entries the container bind mounts are
-// the host's and are left out.
+// the host's and are left out, as are the entries the Trees skip.
 func Changes(c *container.Container, home string) ([]Change, []string, error) {
 	var entries []string
 	for _, e := range Saved {
@@ -86,8 +86,14 @@ func Changes(c *container.Container, home string) ([]Change, []string, error) {
 	if len(entries) == 0 {
 		return nil, nil, nil
 	}
-	out, err := c.OutputLimit(maxSavedArchive, c.User,
-		append([]string{"bash", "-c", string(assets.ArchiveHome), "archive-home", c.Home}, entries...)...)
+	args := []string{"bash", "-c", string(assets.ArchiveHome), "archive-home"}
+	for _, e := range entries {
+		for _, rel := range skippedIn(e) {
+			args = append(args, "-x", path.Join(e, rel))
+		}
+	}
+	args = append(args, c.Home)
+	out, err := c.OutputLimit(maxSavedArchive, c.User, append(args, entries...)...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("archive files in the container: %w", err)
 	}
@@ -98,7 +104,11 @@ func Changes(c *container.Container, home string) ([]Change, []string, error) {
 
 	a := archive.New(0, 0)
 	for _, e := range entries {
-		if err := a.AddTree(e, filepath.Join(home, filepath.FromSlash(e)), nil); err != nil {
+		skip := map[string]bool{}
+		for _, rel := range skippedIn(e) {
+			skip[rel] = true
+		}
+		if err := a.AddTree(e, filepath.Join(home, filepath.FromSlash(e)), skip); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -112,6 +122,22 @@ func Changes(c *container.Container, home string) ([]Change, []string, error) {
 	}
 	changes, notes := compare(inHost, inContainer)
 	return changes, notes, nil
+}
+
+// skippedIn returns the entries the Trees skip inside entry, a slash
+// separated path relative to the home directory, sorted and relative to
+// entry.
+func skippedIn(entry string) []string {
+	var paths []string
+	for _, t := range Trees {
+		for s := range t.Skip {
+			if rel, ok := strings.CutPrefix(path.Join(t.Name, s), entry+"/"); ok {
+				paths = append(paths, rel)
+			}
+		}
+	}
+	slices.Sort(paths)
+	return paths
 }
 
 // compare returns the files that differ between host and container, sorted

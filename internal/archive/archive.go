@@ -58,7 +58,8 @@ func (a *Archive) AddFile(name string, data []byte, mode fs.FileMode) {
 
 // AddTree adds the file or directory src as name, following symlinks. A
 // missing src is ignored, as are unreadable files, broken symlinks and
-// special files. skip lists top-level entries of src that are left out.
+// special files. skip lists entries of src that are left out with everything
+// inside them, as slash separated paths relative to src.
 func (a *Archive) AddTree(name, src string, skip map[string]bool) error {
 	return a.AddTreeFunc(name, src, skip, nil)
 }
@@ -67,7 +68,7 @@ func (a *Archive) AddTree(name, src string, skip map[string]bool) error {
 // given the file's entry name and information, returns true. A nil include
 // adds every file.
 func (a *Archive) AddTreeFunc(name, src string, skip map[string]bool, include func(name string, info fs.FileInfo) bool) error {
-	return a.addPath(name, src, skip, include, map[string]bool{})
+	return a.addPath(name, src, ".", skip, include, map[string]bool{})
 }
 
 // Bytes finishes the archive and returns its contents.
@@ -113,10 +114,11 @@ func (a *Archive) writeFrom(h *tar.Header, r io.Reader) {
 	}
 }
 
-// addPath adds src as name and the regular files include accepts.
-// ancestors holds the real paths of the directories being added, to stop at
-// symlink loops.
-func (a *Archive) addPath(name, src string, skip map[string]bool, include func(string, fs.FileInfo) bool, ancestors map[string]bool) error {
+// addPath adds src as name and the regular files include accepts, leaving
+// out the entries in skip. rel is src's path relative to the source of the
+// tree, "." for the source itself. ancestors holds the real paths of the
+// directories being added, to stop at symlink loops.
+func (a *Archive) addPath(name, src, rel string, skip map[string]bool, include func(string, fs.FileInfo) bool, ancestors map[string]bool) error {
 	info, err := os.Stat(src)
 	if os.IsNotExist(err) || os.IsPermission(err) {
 		return nil
@@ -159,10 +161,11 @@ func (a *Archive) addPath(name, src string, skip map[string]bool, include func(s
 		}
 		a.write(&tar.Header{Typeflag: tar.TypeDir, Name: name + "/", Mode: int64(info.Mode().Perm()), ModTime: info.ModTime()}, nil)
 		for _, e := range entries {
-			if skip[e.Name()] {
+			entryRel := path.Join(rel, e.Name())
+			if skip[entryRel] {
 				continue
 			}
-			if err := a.addPath(path.Join(name, e.Name()), filepath.Join(src, e.Name()), nil, include, ancestors); err != nil {
+			if err := a.addPath(path.Join(name, e.Name()), filepath.Join(src, e.Name()), entryRel, skip, include, ancestors); err != nil {
 				return err
 			}
 		}

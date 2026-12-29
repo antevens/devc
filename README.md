@@ -232,7 +232,7 @@ dotfiles kept in another directory work:
 
 | Host | Notes |
 | --- | --- |
-| `~/.claude` | Settings, CLAUDE.md, agents, commands, skills, plugins and credentials. Session state such as `projects/`, `todos/` and `history.jsonl` stays per machine. |
+| `~/.claude` | Settings, CLAUDE.md, agents, commands, skills, plugins and credentials. Session state such as `projects/`, `todos/` and `history.jsonl` stays per machine, as do the skills and plugins Claude Code syncs from claude.ai, in `skills/synced/` and `plugins/synced/`, and the old versions it moves to `.trash/`. |
 | `~/.claude.json` | Account and MCP server config. |
 | `~/.ai` | AI preferences. |
 | `~/.gitconfig` | The `credential` and `credential "<url>"` sections are removed: their helpers would answer for the host's credential stores, and a `store` helper would keep a copy of every token git uses. Not copied when git cannot read it. |
@@ -271,7 +271,8 @@ the host:
 
 - `~/.claude/settings.json`, `~/.claude/CLAUDE.md` and
   `~/.claude/keybindings.json`
-- `~/.claude/agents`, `commands`, `hooks`, `output-styles` and `skills`
+- `~/.claude/agents`, `commands`, `hooks`, `output-styles` and `skills`,
+  apart from the skills Claude Code syncs from claude.ai
 - `~/.ai`
 
 It lists the files that differ, then for each shows a diff from the host's
