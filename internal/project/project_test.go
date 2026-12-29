@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/antevens/devc/internal/config"
@@ -60,6 +61,30 @@ func TestConfigArgs(t *testing.T) {
 	want = []string{"--workspace-folder", dir}
 	if got := p.configArgs(true); !reflect.DeepEqual(got, want) {
 		t.Errorf("own config: got %v, want %v", got, want)
+	}
+}
+
+func TestCheckExtra(t *testing.T) {
+	tests := []struct {
+		extra   []string
+		wantErr string
+	}{
+		{nil, ""},
+		{[]string{"--remove-existing-container", "--build-no-cache"}, ""},
+		{[]string{"--id-label", "x=y"}, ""},
+		{[]string{"--config", "other.json"}, "--config"},
+		{[]string{"--config=other.json"}, "--config"},
+		{[]string{"--remove-existing-container", "--override-config", "o.json"}, "--override-config"},
+		{[]string{"--workspace-folder=/src"}, "--workspace-folder"},
+	}
+	for _, tt := range tests {
+		err := checkExtra(tt.extra)
+		switch {
+		case tt.wantErr == "" && err != nil:
+			t.Errorf("%v: unexpected error %v", tt.extra, err)
+		case tt.wantErr != "" && (err == nil || !strings.HasPrefix(err.Error(), tt.wantErr+" ")):
+			t.Errorf("%v: got %v, want an error naming %s", tt.extra, err, tt.wantErr)
+		}
 	}
 }
 

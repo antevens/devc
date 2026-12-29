@@ -40,6 +40,9 @@
 - Standard library only apart from fsnotify and golang.org/x/term
 - Never modify a repository's devcontainer.json; add behaviour with
   devcontainer CLI flags or by copying files into the container
+- Never run a workspace config's `initializeCommand`; it runs on the host
+  and the container can write the config. `up` passes a copy without it
+  with `--override-config`
 - Bind mounts of the home directory's hidden entries are replaced by copies
   (`internal/dockershim`); never create files on the host for a config's
   mounts

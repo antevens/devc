@@ -181,6 +181,15 @@ passed to the devcontainer CLI or copied into the running container:
   [Claude session volume](#claude-sessions).
 - Files are copied into the remote user's home directory, whichever user
   and image the config uses.
+- The workspace's `initializeCommand` is not run. The devcontainer CLI runs
+  it on the host, and the container can write to the workspace, and with it
+  to the config. devc passes the CLI a copy of the config without it with
+  `--override-config` and prints the command it left out. The CLI still
+  resolves relative paths, the lockfile and the container from the original
+  config. Run anything the project needs on the host yourself.
+- devc selects the config itself, so `devc up`, `devc update` and
+  `devc rebuild` refuse the devcontainer CLI's `--workspace-folder`,
+  `--config` and `--override-config` options.
 
 ## Mounts of your home directory
 
