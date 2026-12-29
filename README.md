@@ -298,7 +298,9 @@ writes their text to both the host clipboard and the primary selection pasted
 with the middle mouse button. It uses `xclip` or `xsel` on X11 and on Wayland
 sessions with XWayland, and `wl-copy` on Wayland sessions without it, so
 copying works in GNOME, KDE, XFCE and other desktops whether or not the
-terminal supports OSC 52. Errors are logged to `~/.local/state/devc/devc.log`.
+terminal supports OSC 52. When the host has a display but none of these
+tools, each session warns and suggests installing one with the host's package
+manager. Errors are logged to `~/.local/state/devc/devc.log`.
 
 The container can write the clipboard but not read it. Paste into the
 container with the terminal: Ctrl+Shift+V, or Shift and the middle mouse

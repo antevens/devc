@@ -61,7 +61,36 @@ func findHost(getenv func(string) string, lookPath func(string) (string, error))
 	if !display {
 		return nil, ErrNoDisplay
 	}
-	return nil, errors.New("no xclip, xsel or wl-copy on the host")
+	return nil, fmt.Errorf("no xclip, xsel or wl-copy on the host, so text copied in the container won't reach your clipboard; %s",
+		installHint(getenv, lookPath))
+}
+
+// packageManagers are the host package managers devc suggests installing a
+// clipboard tool with, with the command that installs a package.
+var packageManagers = []struct {
+	name    string
+	install string
+}{
+	{"apt-get", "sudo apt-get install"},
+	{"dnf", "sudo dnf install"},
+	{"pacman", "sudo pacman -S"},
+	{"zypper", "sudo zypper install"},
+	{"apk", "sudo apk add"},
+}
+
+// installHint suggests how to install a clipboard tool: wl-clipboard on
+// Wayland sessions, xclip otherwise, with the host's package manager.
+func installHint(getenv func(string) string, lookPath func(string) (string, error)) string {
+	pkg := "xclip"
+	if getenv("WAYLAND_DISPLAY") != "" {
+		pkg = "wl-clipboard"
+	}
+	for _, pm := range packageManagers {
+		if _, err := lookPath(pm.name); err == nil {
+			return fmt.Sprintf("install one with: %s %s", pm.install, pkg)
+		}
+	}
+	return "install " + pkg + " with your package manager"
 }
 
 // Set writes data to the clipboard and the primary selection. The tools

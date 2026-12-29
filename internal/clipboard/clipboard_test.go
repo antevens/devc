@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -41,6 +42,26 @@ func TestFindHost(t *testing.T) {
 	}
 	if _, err := findHost(getenv(map[string]string{"WAYLAND_DISPLAY": "wayland-0"}), lookPath("xclip")); err == nil || errors.Is(err, ErrNoDisplay) {
 		t.Errorf("no tool for the display: %v", err)
+	}
+}
+
+func TestFindHostInstallHint(t *testing.T) {
+	tests := []struct {
+		name      string
+		env       map[string]string
+		installed []string
+		want      string
+	}{
+		{"x11 apt", map[string]string{"DISPLAY": ":0"}, []string{"apt-get"}, "install one with: sudo apt-get install xclip"},
+		{"wayland dnf", map[string]string{"DISPLAY": ":0", "WAYLAND_DISPLAY": "wayland-0"}, []string{"dnf"}, "install one with: sudo dnf install wl-clipboard"},
+		{"x11 pacman", map[string]string{"DISPLAY": ":0"}, []string{"pacman"}, "install one with: sudo pacman -S xclip"},
+		{"unknown package manager", map[string]string{"DISPLAY": ":0"}, nil, "install xclip with your package manager"},
+	}
+	for _, tt := range tests {
+		_, err := findHost(getenv(tt.env), lookPath(tt.installed...))
+		if err == nil || !strings.HasSuffix(err.Error(), tt.want) {
+			t.Errorf("%s: got %v, want an error ending in %q", tt.name, err, tt.want)
+		}
 	}
 }
 
