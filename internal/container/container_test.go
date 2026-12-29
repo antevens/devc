@@ -3,6 +3,7 @@ package container
 import (
 	"archive/tar"
 	"bytes"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -36,7 +37,7 @@ func TestRemoteUser(t *testing.T) {
 }
 
 func TestMountOverlap(t *testing.T) {
-	c := &Container{mounts: []string{"/workspaces/repo", "/home/vscode/.claude", "/home/vscode/.local/share/x"}}
+	c := &Container{binds: []string{"/workspaces/repo", "/home/vscode/.claude", "/home/vscode/.local/share/x"}}
 	tests := []struct {
 		target            string
 		covered, overlaps bool
@@ -80,8 +81,47 @@ func TestHasMount(t *testing.T) {
 	}
 }
 
+func TestOverlapsMount(t *testing.T) {
+	c := &Container{
+		mounts: []string{"/workspaces/repo", "/home/vscode/.claude", "/var/lib/devc/claude"},
+		binds:  []string{"/workspaces/repo"},
+	}
+	tests := []struct {
+		target                string
+		overlaps, overlapsAny bool
+	}{
+		{"/home/vscode/.claude", false, true},
+		{"/home/vscode/.claude/projects", false, true},
+		{"/home/vscode", false, true},
+		{"/var/lib/devc/claude", false, true},
+		{"/workspaces/repo/src", true, true},
+		{"/home/vscode/.ai", false, false},
+	}
+	for _, tt := range tests {
+		if got := c.Overlaps(tt.target); got != tt.overlaps {
+			t.Errorf("Overlaps(%s) = %v, want %v", tt.target, got, tt.overlaps)
+		}
+		if got := c.OverlapsMount(tt.target); got != tt.overlapsAny {
+			t.Errorf("OverlapsMount(%s) = %v, want %v", tt.target, got, tt.overlapsAny)
+		}
+	}
+}
+
+func TestBindDestinations(t *testing.T) {
+	got := bindDestinations([]mount{
+		{Type: "bind", Destination: "/workspaces/repo"},
+		{Type: "volume", Destination: "/home/vscode/.claude"},
+		{Type: "tmpfs", Destination: "/tmp"},
+		{Type: "bind", Destination: "/home/vscode/.ssh"},
+	})
+	want := []string{"/workspaces/repo", "/home/vscode/.ssh"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
 func TestExtractRefusesMounts(t *testing.T) {
-	c := &Container{ID: "unused", Home: "/home/vscode", mounts: []string{"/home/vscode/.claude.json"}}
+	c := &Container{ID: "unused", Home: "/home/vscode", binds: []string{"/home/vscode/.claude.json"}}
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
 	for _, name := range []string{".gitconfig", ".claude.json"} {

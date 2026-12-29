@@ -215,7 +215,9 @@ The workspace folder and mounts from outside your home directory stay
 mounted. devc never creates files or directories on the host for a mount:
 when such a mount's source is missing, devc stops before the container is
 created and names it. Files are never copied into a path the container
-mounts, as a bind mount writes through to the host.
+bind mounts, as a bind mount writes through to the host. Volumes, such as
+one a config mounts at `~/.claude`, get the shared files like the rest of
+the container.
 
 ## Shared files
 
@@ -272,7 +274,8 @@ sessions after `devc update` and `devc rebuild`:
 - `devc rm` removes the volume once the workspace has no devcontainer left.
 - A container created without the volume warns at the start of each
   session; `devc rebuild` recreates it with the volume.
-- A config that mounts `~/.claude` keeps the sessions in its own mount.
+- A config that mounts `~/.claude`, with a bind mount or a volume, keeps
+  the sessions in its own mount.
 
 ## Claude settings precedence
 

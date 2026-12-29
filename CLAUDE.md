@@ -46,8 +46,9 @@
 - Bind mounts of the home directory's hidden entries are replaced by copies
   (`internal/dockershim`); never create files on the host for a config's
   mounts
-- Never copy files into a container mount; `Container.extract` refuses
-  archives that would
+- Never copy files into a container's bind mount; `Container.extract`
+  refuses archives that would. Volumes and tmpfs mounts stay in Docker and
+  are copied into like the rest of the container
 - The host's `~/.bash_history` is only ever appended to, by devc, with
   validated lines; the container never gets access to it
 - Credentials that create tokens stay on the host; only per-repository

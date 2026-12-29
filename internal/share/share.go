@@ -91,9 +91,9 @@ const kubeFragment = ".local/state/devc/host.kubeconfig"
 
 // Sync copies the shared trees and files into the remote user's home
 // directory and merges the kubeconfig of microk8s on the host into
-// ~/.kube/config. Entries the container mounts are left out, as copying them
-// would write into the mount. Problems with optional files are written to
-// warnings.
+// ~/.kube/config. Entries the container bind mounts are left out, as copying
+// them would write through to the host. Problems with optional files are
+// written to warnings.
 func Sync(c *container.Container, home string, warnings io.Writer) error {
 	a := archive.New(0, 0)
 	for _, t := range Trees {
@@ -144,7 +144,7 @@ func Sync(c *container.Container, home string, warnings io.Writer) error {
 }
 
 // SyncTree copies one shared tree into the remote user's home directory,
-// unless the container mounts it.
+// unless the container bind mounts it.
 func SyncTree(c *container.Container, home string, t Tree) error {
 	if c.Overlaps(path.Join(c.Home, t.Name)) {
 		return nil
@@ -156,14 +156,14 @@ func SyncTree(c *container.Container, home string, t Tree) error {
 	return extract(c, a)
 }
 
-// mounted reports whether the home directory entry name overlaps a mount of
-// the container, and warns when it does.
+// mounted reports whether the home directory entry name overlaps a bind mount
+// of the container, and warns when it does.
 func mounted(c *container.Container, name string, warnings io.Writer) bool {
 	target := path.Join(c.Home, name)
 	if !c.Overlaps(target) {
 		return false
 	}
-	fmt.Fprintf(warnings, "devc: not copying ~/%s: %s overlaps a mount in the container\n", name, target)
+	fmt.Fprintf(warnings, "devc: not copying ~/%s: %s overlaps a bind mount in the container\n", name, target)
 	return true
 }
 
