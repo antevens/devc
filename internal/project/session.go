@@ -26,11 +26,13 @@ import (
 )
 
 // Session runs cmd in the devcontainer through the launcher, starting the
-// container if needed. While cmd runs, changed shared files are copied into
-// the container, tokens are renewed and OSC 52 copies are written to the
-// host clipboard, logging errors to devc.log in the state directory. With
-// History set, the host's bash history is copied in before cmd starts and
-// the commands typed in the container are appended to it after cmd ends.
+// container if needed. While cmd runs, shared files changed on the host are
+// copied into the container, tokens are renewed and OSC 52 copies are
+// written to the host clipboard, logging errors to devc.log in the state
+// directory. With History set, the host's bash history is copied in before
+// cmd starts and the commands typed in the container are appended to it
+// after cmd ends. When cmd ends, the files of share.Saved changed in the
+// container are shown as diffs and saved on the host when confirmed.
 func (p *Project) Session(ctx context.Context, cmd []string) error {
 	return p.session(ctx, func(*container.Container) ([]string, error) { return cmd, nil })
 }
@@ -55,7 +57,15 @@ func (p *Project) session(ctx context.Context, command func(*container.Container
 	if err != nil {
 		return err
 	}
+	err = p.runCommand(ctx, c, forges, cmd)
+	if saveErr := p.offerSave(c); saveErr != nil {
+		warn(saveErr)
+	}
+	return err
+}
 
+// runCommand runs cmd in the provisioned container c.
+func (p *Project) runCommand(ctx context.Context, c *container.Container, forges []forge.Forge, cmd []string) error {
 	logFile, err := openLog(p.home)
 	if err != nil {
 		return err
@@ -64,7 +74,7 @@ func (p *Project) session(ctx context.Context, command func(*container.Container
 	log := slog.New(slog.NewTextHandler(logFile, nil))
 
 	watcher, err := share.Watch(p.home, log, func(t share.Tree) {
-		if err := share.SyncTree(c, p.home, t); err != nil {
+		if err := share.SyncTree(c, p.home, t, p.copied); err != nil {
 			log.Warn("sync", "tree", t.Name, "err", err)
 			return
 		}

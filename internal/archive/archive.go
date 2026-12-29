@@ -60,7 +60,14 @@ func (a *Archive) AddFile(name string, data []byte, mode fs.FileMode) {
 // missing src is ignored, as are unreadable files, broken symlinks and
 // special files. skip lists top-level entries of src that are left out.
 func (a *Archive) AddTree(name, src string, skip map[string]bool) error {
-	return a.addPath(name, src, skip, map[string]bool{})
+	return a.AddTreeFunc(name, src, skip, nil)
+}
+
+// AddTreeFunc is AddTree adding only the regular files for which include,
+// given the file's entry name and information, returns true. A nil include
+// adds every file.
+func (a *Archive) AddTreeFunc(name, src string, skip map[string]bool, include func(name string, info fs.FileInfo) bool) error {
+	return a.addPath(name, src, skip, include, map[string]bool{})
 }
 
 // Bytes finishes the archive and returns its contents.
@@ -106,9 +113,10 @@ func (a *Archive) writeFrom(h *tar.Header, r io.Reader) {
 	}
 }
 
-// addPath adds src as name. ancestors holds the real paths of the
-// directories being added, to stop at symlink loops.
-func (a *Archive) addPath(name, src string, skip, ancestors map[string]bool) error {
+// addPath adds src as name and the regular files include accepts.
+// ancestors holds the real paths of the directories being added, to stop at
+// symlink loops.
+func (a *Archive) addPath(name, src string, skip map[string]bool, include func(string, fs.FileInfo) bool, ancestors map[string]bool) error {
 	info, err := os.Stat(src)
 	if os.IsNotExist(err) || os.IsPermission(err) {
 		return nil
@@ -119,6 +127,9 @@ func (a *Archive) addPath(name, src string, skip, ancestors map[string]bool) err
 
 	switch {
 	case info.Mode().IsRegular():
+		if include != nil && !include(name, info) {
+			return nil
+		}
 		f, err := os.Open(src)
 		if os.IsPermission(err) {
 			return nil
@@ -151,7 +162,7 @@ func (a *Archive) addPath(name, src string, skip, ancestors map[string]bool) err
 			if skip[e.Name()] {
 				continue
 			}
-			if err := a.addPath(path.Join(name, e.Name()), filepath.Join(src, e.Name()), nil, ancestors); err != nil {
+			if err := a.addPath(path.Join(name, e.Name()), filepath.Join(src, e.Name()), nil, include, ancestors); err != nil {
 				return err
 			}
 		}

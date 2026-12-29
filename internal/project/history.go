@@ -57,7 +57,7 @@ func historyEnv(c *container.Container) []string {
 // the seed for new shells.
 func (p *Project) syncHistory(c *container.Container) error {
 	if c.Overlaps(path.Join(c.Home, historyDir)) {
-		return fmt.Errorf("not sharing bash history: %s overlaps a mount in the container", path.Join(c.Home, historyDir))
+		return fmt.Errorf("not sharing bash history: %s overlaps a bind mount in the container", path.Join(c.Home, historyDir))
 	}
 	if err := p.mergeHistory(c); err != nil {
 		return err

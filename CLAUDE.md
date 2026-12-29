@@ -16,7 +16,8 @@
 - `internal/project`: workspace lifecycle, provisioning, sessions and
   reviews
 - `internal/container`: container lookup and file extraction
-- `internal/share`: shared home directory files and the change watcher
+- `internal/share`: shared home directory files, the change watcher and
+  saving configuration changed in the container
 - `internal/claude`: Claude settings overlay, command lines and the
   session state volume
 - `internal/forge`: forge detection, gh/glab installs, per-repository tokens,
@@ -40,13 +41,21 @@
 - Standard library only apart from fsnotify and golang.org/x/term
 - Never modify a repository's devcontainer.json; add behaviour with
   devcontainer CLI flags or by copying files into the container
+- Never run a workspace config's `initializeCommand`; it runs on the host
+  and the container can write the config. `up` passes a copy without it
+  with `--override-config`
 - Bind mounts of the home directory's hidden entries are replaced by copies
   (`internal/dockershim`); never create files on the host for a config's
   mounts
-- Never copy files into a container mount; `Container.extract` refuses
-  archives that would
+- Never copy files into a container's bind mount; `Container.extract`
+  refuses archives that would. Volumes and tmpfs mounts stay in Docker and
+  are copied into like the rest of the container
 - The host's `~/.bash_history` is only ever appended to, by devc, with
   validated lines; the container never gets access to it
+- Other files reach the host from the container only through
+  `share.Changes`: limited to `share.Saved`, listed with escaped names and
+  written by `Change.Save` after the user confirms each one, seeing its
+  escaped diff, or answers `a` to apply it and all the ones after it
 - Credentials that create tokens stay on the host; only per-repository
   tokens are copied into the container
 - `scratch/` is ignored by git, the go command and every `make` target;

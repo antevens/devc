@@ -31,6 +31,7 @@ func TestEmbedded(t *testing.T) {
 		"prompt": ClaudePrompt, "log hook": LogHook, "launcher": Launcher,
 		"credential helper": CredentialHelper, "profile": Profile,
 		"kubeconfig merge": MergeKubeconfig, "claude state links": LinkClaudeState,
+		"home archive": ArchiveHome,
 	} {
 		if len(data) == 0 {
 			t.Errorf("%s is empty", name)

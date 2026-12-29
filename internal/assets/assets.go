@@ -51,4 +51,6 @@ var (
 	MergeKubeconfig []byte
 	//go:embed files/link-claude-state.sh
 	LinkClaudeState []byte
+	//go:embed files/archive-home.sh
+	ArchiveHome []byte
 )

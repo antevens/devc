@@ -89,7 +89,7 @@ func (p *Project) copyMounts(c *container.Container) error {
 // user's home directory and the target are created for the user too.
 func copyTree(c *container.Container, m dockershim.Mount) error {
 	if c.Overlaps(m.Target) {
-		return fmt.Errorf("%s overlaps a mount in the container", m.Target)
+		return fmt.Errorf("%s overlaps a bind mount in the container", m.Target)
 	}
 	pr, pw := io.Pipe()
 	defer pr.Close()

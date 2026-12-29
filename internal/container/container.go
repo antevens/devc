@@ -33,7 +33,10 @@ type Container struct {
 	Privileged bool
 	// Labels are the container's labels.
 	Labels map[string]string
+	// mounts are the destinations of the container's mounts of every type.
 	mounts []string
+	// binds are the destinations of the container's bind mounts.
+	binds []string
 }
 
 // FindID returns the ID of the workspace's running container, or of any of
@@ -78,9 +81,7 @@ func Inspect(id string) (*Container, error) {
 			Runtime    string
 			Privileged bool
 		}
-		Mounts []struct {
-			Destination string
-		}
+		Mounts []mount
 	}
 	if err := json.Unmarshal(out, &result); err != nil {
 		return nil, fmt.Errorf("parse docker inspect %s: %w", id, err)
@@ -100,10 +101,29 @@ func Inspect(id string) (*Container, error) {
 	for _, m := range result[0].Mounts {
 		c.mounts = append(c.mounts, m.Destination)
 	}
+	c.binds = bindDestinations(result[0].Mounts)
 	if err := c.lookupUser(); err != nil {
 		return nil, err
 	}
 	return c, nil
+}
+
+// mount is the part of a docker inspect mount devc uses.
+type mount struct {
+	Type        string
+	Destination string
+}
+
+// bindDestinations returns the destinations of the bind mounts. Volume and
+// tmpfs mounts are left out: writing into them does not reach the host.
+func bindDestinations(mounts []mount) []string {
+	var binds []string
+	for _, m := range mounts {
+		if m.Type == "bind" {
+			binds = append(binds, m.Destination)
+		}
+	}
+	return binds
 }
 
 // metadata is the part of an entry of the devcontainer.metadata label naming
@@ -167,7 +187,7 @@ func (c *Container) lookupUser() error {
 	return nil
 }
 
-// HasMount reports whether target is a mount destination of the container.
+// HasMount reports whether target is the destination of a mount of any type.
 func (c *Container) HasMount(target string) bool {
 	target = path.Clean(target)
 	for _, m := range c.mounts {
@@ -178,26 +198,46 @@ func (c *Container) HasMount(target string) bool {
 	return false
 }
 
-// Covered reports whether target is a mount destination of the container or
-// lies under one, so that writing it would write into the mount.
+// Covered reports whether target is a bind mount destination of the
+// container or lies under one, so that writing it would write through to the
+// host.
 func (c *Container) Covered(target string) bool {
+	return covered(c.binds, target)
+}
+
+// Overlaps reports whether target is covered by a bind mount or has one
+// beneath it, so that copying a tree to target would write through to the
+// host.
+func (c *Container) Overlaps(target string) bool {
+	return overlaps(c.binds, target)
+}
+
+// OverlapsMount reports whether target is covered by a mount of any type or
+// has one beneath it.
+func (c *Container) OverlapsMount(target string) bool {
+	return overlaps(c.mounts, target)
+}
+
+// covered reports whether target is one of the mount destinations or lies
+// under one.
+func covered(mounts []string, target string) bool {
 	target = path.Clean(target)
-	for _, m := range c.mounts {
-		if target == m || strings.HasPrefix(target, strings.TrimSuffix(m, "/")+"/") {
+	for _, m := range mounts {
+		if target == path.Clean(m) || strings.HasPrefix(target, strings.TrimSuffix(m, "/")+"/") {
 			return true
 		}
 	}
 	return false
 }
 
-// Overlaps reports whether target is covered by a mount or has a mount
-// beneath it, so that copying a tree to target would write into a mount.
-func (c *Container) Overlaps(target string) bool {
+// overlaps reports whether target is covered by one of the mount
+// destinations or has one beneath it.
+func overlaps(mounts []string, target string) bool {
 	target = path.Clean(target)
-	if c.Covered(target) {
+	if covered(mounts, target) {
 		return true
 	}
-	for _, m := range c.mounts {
+	for _, m := range mounts {
 		if strings.HasPrefix(m, strings.TrimSuffix(target, "/")+"/") {
 			return true
 		}
@@ -214,6 +254,49 @@ func (c *Container) Output(user string, args ...string) ([]byte, error) {
 // output.
 func (c *Container) Run(user string, args ...string) ([]byte, error) {
 	return exec.Command("docker", append([]string{"exec", "--user", user, c.ID}, args...)...).CombinedOutput()
+}
+
+// OutputLimit runs a command in the container as user and returns its
+// output. It stops the command and fails when the output is longer than
+// limit bytes.
+func (c *Container) OutputLimit(limit int64, user string, args ...string) ([]byte, error) {
+	cmd := exec.Command("docker", append([]string{"exec", "--user", user, c.ID}, args...)...)
+	stderr := &headBuffer{max: maxStderr}
+	cmd.Stderr = stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	out, readErr := io.ReadAll(io.LimitReader(stdout, limit+1))
+	if int64(len(out)) > limit {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return nil, fmt.Errorf("output longer than %d bytes", limit)
+	}
+	if err := cmd.Wait(); err != nil {
+		return nil, fmt.Errorf("%w: %s", err, bytes.TrimSpace(stderr.buf.Bytes()))
+	}
+	return out, readErr
+}
+
+// maxStderr is the number of bytes of a command's error output OutputLimit
+// keeps.
+const maxStderr = 4096
+
+// headBuffer keeps the first max bytes written to it and discards the rest.
+type headBuffer struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (b *headBuffer) Write(p []byte) (int, error) {
+	if room := b.max - b.buf.Len(); room > 0 {
+		b.buf.Write(p[:min(len(p), room)])
+	}
+	return len(p), nil
 }
 
 // HasCommand reports whether name is on the remote user's login PATH.
@@ -252,7 +335,8 @@ func (c *Container) ExtractRoot(archive []byte) error {
 
 // ExtractRootFrom unpacks a tar archive read from r at the root directory as
 // root, keeping the owners recorded in the archive. Unlike ExtractRoot it
-// does not check the entries: the caller ensures none is inside a mount.
+// does not check the entries: the caller ensures none is inside a bind
+// mount.
 func (c *Container) ExtractRootFrom(r io.Reader) error {
 	cmd := exec.Command("docker", "exec", "--interactive", "--user", "root", c.ID,
 		"tar", "-x", "-f", "-", "-C", "/")
@@ -264,8 +348,9 @@ func (c *Container) ExtractRootFrom(r io.Reader) error {
 }
 
 // extract unpacks archive at dir as user. It refuses archives with an entry
-// inside one of the container's mounts: files are never copied into a mount,
-// as a bind mount writes through to the host.
+// inside one of the container's bind mounts: files are never copied into a
+// bind mount, as it writes through to the host. Volumes and tmpfs mounts
+// stay in Docker, so files are copied into them.
 func (c *Container) extract(user, dir string, archive []byte) error {
 	names, err := entryNames(archive)
 	if err != nil {
@@ -273,7 +358,7 @@ func (c *Container) extract(user, dir string, archive []byte) error {
 	}
 	for _, name := range names {
 		if target := path.Join(dir, name); c.Covered(target) {
-			return fmt.Errorf("not copying %s into the container: it is inside a mount", target)
+			return fmt.Errorf("not copying %s into the container: it is inside a bind mount", target)
 		}
 	}
 	cmd := exec.Command("docker", "exec", "--interactive", "--user", user, c.ID,

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/antevens/devc/internal/claude"
@@ -53,6 +54,8 @@ type Project struct {
 	Sysbox bool
 	home   string
 	forges *forge.Client
+	// copied records the shared files provision copied into the container.
+	copied share.Copied
 }
 
 // New returns the project for the workspace of the current directory: its
@@ -110,12 +113,7 @@ func nearestWorkspace(dir string, folders map[string]bool, hasConfig func(string
 // hasConfig reports whether dir has a devcontainer.json the devcontainer
 // CLI finds by itself.
 func hasConfig(dir string) bool {
-	for _, name := range []string{".devcontainer/devcontainer.json", ".devcontainer.json"} {
-		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
-			return true
-		}
-	}
-	return false
+	return configFile(dir) != ""
 }
 
 // Name returns the workspace folder's name.
@@ -147,6 +145,22 @@ func (p *Project) configArgs(lockfile bool) []string {
 	return args
 }
 
+// configFlags are the devcontainer up options that choose the workspace and
+// its config, which configArgs and skipInitializeCommand set.
+var configFlags = []string{"--workspace-folder", "--config", "--override-config"}
+
+// checkExtra fails when extra devcontainer up arguments set one of
+// configFlags: devc reads the config it selects for the mounts, the features
+// and initializeCommand, and the CLI would use another.
+func checkExtra(extra []string) error {
+	for _, a := range extra {
+		if name, _, _ := strings.Cut(a, "="); slices.Contains(configFlags, name) {
+			return fmt.Errorf("%s is not supported: devc selects the workspace's config itself", name)
+		}
+	}
+	return nil
+}
+
 // Up creates and starts the devcontainer with extra devcontainer up
 // arguments, then provisions it.
 func (p *Project) Up(ctx context.Context, extra ...string) error {
@@ -155,19 +169,29 @@ func (p *Project) Up(ctx context.Context, extra ...string) error {
 }
 
 // up runs devcontainer up with the missing features, the workspace's Claude
-// state volume and devc as the CLI's docker, which replaces bind mounts of
-// the home directory's hidden entries with copies and, with Sysbox set and
-// sysbox installed, creates the container with the sysbox runtime. It
-// copies the replaced mounts into a new container before running the
-// lifecycle commands, so they find the files where the mounts would have put
-// them, then provisions the container.
+// state volume, without the initializeCommand of the workspace's own config,
+// and with devc as the CLI's docker, which replaces bind mounts of the home
+// directory's hidden entries with copies and, with Sysbox set and sysbox
+// installed, creates the container with the sysbox runtime. It copies the
+// replaced mounts into a new container before running the lifecycle
+// commands, so they find the files where the mounts would have put them,
+// then provisions the container. extra must not set configFlags.
 func (p *Project) up(ctx context.Context, extra ...string) (*container.Container, []forge.Forge, error) {
+	if err := checkExtra(extra); err != nil {
+		return nil, nil, err
+	}
 	args := append([]string{"up"}, p.configArgs(true)...)
 
 	cfg, err := p.readConfiguration(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
+	override, cleanup, err := p.skipInitializeCommand()
+	if err != nil {
+		return nil, nil, fmt.Errorf("leave out initializeCommand: %w", err)
+	}
+	defer cleanup()
+	args = append(args, override...)
 	var mounted []mount
 	for _, m := range cfg.Mounts {
 		if !dockershim.CopyInstead(m.Source, p.home, p.Workspace) {
@@ -309,9 +333,11 @@ func (p *Project) provision(ctx context.Context, c *container.Container) ([]forg
 	if len(installed) > 0 {
 		fmt.Fprintf(os.Stderr, "devc: installed %s in the container\n", strings.Join(installed, ", "))
 	}
-	if err := share.Sync(c, p.home, os.Stderr); err != nil {
+	copied, err := share.Sync(c, p.home, os.Stderr)
+	if err != nil {
 		return nil, err
 	}
+	p.copied = copied
 	if err := claude.Install(c, p.home); err != nil {
 		warn(err)
 	}

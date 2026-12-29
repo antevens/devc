@@ -60,7 +60,7 @@ func Mount(workspace string) string {
 // get an error.
 func LinkState(c *container.Container) error {
 	config := path.Join(c.Home, ".claude")
-	if c.Overlaps(config) {
+	if c.OverlapsMount(config) {
 		return nil
 	}
 	if !c.HasMount(assets.ClaudeStateDir) {
