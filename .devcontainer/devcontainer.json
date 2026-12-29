@@ -1,5 +1,5 @@
-// Development container for devc: Go and shellcheck for `make`, node and
-// claude-code as in the shared devc config.
+// Development container for devc: Go, make and shellcheck for `make`, node
+// and claude-code as in the shared devc config.
 {
   "name": "devc",
   "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
@@ -10,7 +10,7 @@
     "ghcr.io/devcontainers/features/node:1": {},
     "ghcr.io/anthropics/devcontainer-features/claude-code:1": {}
   },
-  "postCreateCommand": "sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck",
+  "postCreateCommand": "sudo apt-get update && sudo apt-get install -y --no-install-recommends make shellcheck",
   "runArgs": [
     "--add-host=host.docker.internal:host-gateway"
   ],
