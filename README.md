@@ -220,7 +220,7 @@ dotfiles kept in another directory work:
 | `~/.ai` | AI preferences. |
 | `~/.gitconfig` | The `credential` and `credential "<url>"` sections are removed: their helpers would answer for the host's credential stores, and a `store` helper would keep a copy of every token git uses. Not copied when git cannot read it. |
 | `~/.docker/config.json` | Registries whose name contains `upload` are removed and the file is read-only, leaving pull access only. |
-| `microk8s config` | Merged into `~/.kube/config` when microk8s is installed and running on the host. Other clusters in it are kept, as is the current context, so a kind cluster in the container stays the default. Merging needs `kubectl` in the container; without it the file is only written when there is none. |
+| `microk8s config` | Merged into `~/.kube/config` when microk8s is installed and running on the host. The host's `~/.kube/config` is not copied. `microk8s` must be in devc's `PATH` and `microk8s config` must run without sudo, which needs the user in the `microk8s` group; when it fails, devc warns with its message. Other clusters in it are kept, as is the current context, so a kind cluster in the container stays the default. Merging needs `kubectl` in the container; without it the file is only written when there is none. |
 
 ## Shell history
 

@@ -4,6 +4,7 @@
 package share
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -121,7 +122,10 @@ func Sync(c *container.Container, home string, warnings io.Writer) error {
 			fmt.Fprintf(warnings, "devc: not sharing docker config: %v\n", err)
 		}
 	}
-	kubeconfig := microk8sConfig()
+	kubeconfig, err := microk8sConfig()
+	if err != nil {
+		fmt.Fprintf(warnings, "devc: not sharing the microk8s kubeconfig: %v\n", err)
+	}
 	if kubeconfig != nil && (mounted(c, ".kube", warnings) || mounted(c, kubeFragment, warnings)) {
 		kubeconfig = nil
 	}
@@ -288,15 +292,26 @@ func filterDockerConfig(data []byte) ([]byte, error) {
 	return json.MarshalIndent(config, "", "  ")
 }
 
-// microk8sConfig returns the kubeconfig of microk8s on the host, nil when
-// microk8s is not installed or not running.
-func microk8sConfig() []byte {
+// microk8sConfig returns the output of microk8s config on the host, nil when
+// microk8s is not in PATH. It returns an error with the command's message
+// when microk8s config fails, such as when the user is not in the microk8s
+// group or microk8s is not running.
+func microk8sConfig() ([]byte, error) {
 	if _, err := exec.LookPath("microk8s"); err != nil {
-		return nil
+		return nil, nil
 	}
 	config, err := exec.Command("microk8s", "config").Output()
-	if err != nil {
-		return nil
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return config, nil
+	case errors.As(err, &exit):
+		message := bytes.TrimSpace(exit.Stderr)
+		if len(message) == 0 {
+			message = bytes.TrimSpace(config)
+		}
+		return nil, fmt.Errorf("microk8s config: %w: %s", err, message)
+	default:
+		return nil, fmt.Errorf("microk8s config: %w", err)
 	}
-	return config
 }

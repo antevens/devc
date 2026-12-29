@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -89,6 +90,42 @@ func TestWithoutCredentials(t *testing.T) {
 	}
 	if _, err := withoutCredentials([]byte("[broken")); err == nil {
 		t.Error("invalid config accepted")
+	}
+}
+
+func TestMicrok8sConfig(t *testing.T) {
+	tests := []struct {
+		name    string
+		script  string
+		want    string
+		wantErr string
+	}{
+		{"not installed", "", "", ""},
+		{"config", "echo 'apiVersion: v1'", "apiVersion: v1\n", ""},
+		{"stderr", "echo 'Insufficient permissions to access MicroK8s.' >&2; exit 1", "", "Insufficient permissions to access MicroK8s."},
+		{"stdout", "echo 'microk8s is not running.'; exit 1", "", "microk8s is not running."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tt.script != "" {
+				script := "#!/bin/sh\n" + tt.script + "\n"
+				if err := os.WriteFile(filepath.Join(dir, "microk8s"), []byte(script), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("PATH", dir)
+			got, err := microk8sConfig()
+			if string(got) != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+			switch {
+			case tt.wantErr == "" && err != nil:
+				t.Errorf("unexpected error: %v", err)
+			case tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)):
+				t.Errorf("error %v, want one containing %q", err, tt.wantErr)
+			}
+		})
 	}
 }
 
