@@ -1,20 +1,33 @@
 package forge
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/antevens/devc/internal/config"
 )
 
+// Role is the user's part in a change.
+type Role string
+
+const (
+	// Reviewer is the role of a change the user did not author.
+	Reviewer Role = "reviewer"
+	// Author is the role of a change the user authored.
+	Author Role = "author"
+)
+
 // Change is a GitHub pull request or a GitLab merge request.
 type Change struct {
 	Forge Forge
+	Role  Role
 	// Number is the pull request's number or the merge request's IID.
 	Number int
 	Title  string
@@ -59,34 +72,61 @@ func (fc *Client) Token(ctx context.Context, f Forge) (*Token, error) {
 	return tokens[0], nil
 }
 
-// ReviewRequests returns the open changes of the forge's repository that
-// request the review of its user: on GitHub the user configured for the
-// App, else the App's owner when it is a user, and on GitLab the
-// credential's user.
-func (fc *Client) ReviewRequests(ctx context.Context, f Forge) ([]Change, error) {
+// Changes returns the open changes of the forge's repository that request
+// the review of its user or that its user authored, newest first: on GitHub
+// the user is the one configured for the App, else the App's owner when it
+// is a user, and on GitLab the credential's user.
+func (fc *Client) Changes(ctx context.Context, f Forge) ([]Change, error) {
 	tok, err := fc.Token(ctx, f)
 	if err != nil {
 		return nil, err
 	}
+	user, err := fc.user(ctx, f, tok)
+	if err != nil {
+		return nil, err
+	}
+	var changes []Change
 	switch f.Kind {
 	case GitHub:
-		user, err := fc.githubUser(ctx, f)
-		if err != nil {
-			return nil, err
-		}
-		return fc.githubReviewRequests(ctx, f, tok, user)
+		changes, err = fc.githubChanges(ctx, f, tok, user)
 	case GitLab:
-		return fc.gitlabReviewRequests(ctx, f, tok)
+		changes, err = fc.gitlabChanges(ctx, f, tok, user)
+	default:
+		return nil, fmt.Errorf("unknown forge %s", f.Kind)
 	}
-	return nil, fmt.Errorf("unknown forge %s", f.Kind)
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(changes, func(a, b Change) int { return cmp.Compare(b.Number, a.Number) })
+	return changes, nil
 }
 
-// Change returns the change of the forge's repository with the number.
+// Change returns the change of the forge's repository with the number, with
+// the Author role when the forge's user authored it and Reviewer otherwise.
 func (fc *Client) Change(ctx context.Context, f Forge, number int) (*Change, error) {
 	tok, err := fc.Token(ctx, f)
 	if err != nil {
 		return nil, err
 	}
+	change, err := fc.change(ctx, f, tok, number)
+	if err != nil {
+		return nil, err
+	}
+	user, err := fc.user(ctx, f, tok)
+	if err != nil {
+		return nil, err
+	}
+	change.Role = Reviewer
+	if strings.EqualFold(change.Author, user) {
+		change.Role = Author
+	}
+	return change, nil
+}
+
+// change returns the change of the forge's repository with the number,
+// without its role.
+func (fc *Client) change(ctx context.Context, f Forge, tok *Token, number int) (*Change, error) {
+	var err error
 	switch f.Kind {
 	case GitHub:
 		var pull githubPull
@@ -108,6 +148,19 @@ func (fc *Client) Change(ctx context.Context, f Forge, number int) (*Change, err
 		return nil, fmt.Errorf("%s has no %s", f.Project, ref)
 	}
 	return nil, fmt.Errorf("get %s of %s: %w", ref, f.Project, err)
+}
+
+// user returns the forge's user, whose changes and review requests are
+// listed: on GitHub the user configured for the App, else the App's owner
+// when it is a user, and on GitLab the user of tok.
+func (fc *Client) user(ctx context.Context, f Forge, tok *Token) (string, error) {
+	switch f.Kind {
+	case GitHub:
+		return fc.githubUser(ctx, f)
+	case GitLab:
+		return fc.gitlabUser(ctx, f, tok)
+	}
+	return "", fmt.Errorf("unknown forge %s", f.Kind)
 }
 
 // repoPath returns a repository path with each component escaped.
@@ -164,9 +217,9 @@ func (p *githubPull) requests(user string) bool {
 	return false
 }
 
-// githubUser returns the GitHub login whose review requests are listed on
-// the forge's host: the user configured for the App, else the App's owner
-// when it is a user.
+// githubUser returns the GitHub login whose changes and review requests
+// are listed on the forge's host: the user configured for the App, else the
+// App's owner when it is a user.
 func (fc *Client) githubUser(ctx context.Context, f Forge) (string, error) {
 	app := fc.Settings.GitHubFor(f.Host)
 	if app == nil {
@@ -195,9 +248,9 @@ func (fc *Client) githubUser(ctx context.Context, f Forge) (string, error) {
 	return registered.Owner.Login, nil
 }
 
-// githubReviewRequests returns the open pull requests of the forge's
-// repository that request the review of user.
-func (fc *Client) githubReviewRequests(ctx context.Context, f Forge, tok *Token, user string) ([]Change, error) {
+// githubChanges returns the open pull requests of the forge's repository
+// that user authored or that request the review of user.
+func (fc *Client) githubChanges(ctx context.Context, f Forge, tok *Token, user string) ([]Change, error) {
 	var changes []Change
 	for page := 1; ; page++ {
 		var pulls []githubPull
@@ -206,9 +259,16 @@ func (fc *Client) githubReviewRequests(ctx context.Context, f Forge, tok *Token,
 			return nil, fmt.Errorf("list the pull requests of %s: %w", f.Project, err)
 		}
 		for _, p := range pulls {
-			if p.requests(user) {
-				changes = append(changes, *p.change(f))
+			change := p.change(f)
+			switch {
+			case strings.EqualFold(p.User.Login, user):
+				change.Role = Author
+			case p.requests(user):
+				change.Role = Reviewer
+			default:
+				continue
 			}
+			changes = append(changes, *change)
 		}
 		if len(pulls) < pageSize {
 			return changes, nil
@@ -236,23 +296,56 @@ func (mr *gitlabMergeRequest) change(f Forge) *Change {
 		Target: mr.TargetBranch, SHA: mr.SHA, URL: mr.WebURL, State: mr.State, Draft: mr.Draft}
 }
 
-// gitlabReviewRequests returns the open merge requests of the forge's
-// project that have the token's user as reviewer.
-func (fc *Client) gitlabReviewRequests(ctx context.Context, f Forge, tok *Token) ([]Change, error) {
+// gitlabUser returns the username of the user of tok.
+func (fc *Client) gitlabUser(ctx context.Context, f Forge, tok *Token) (string, error) {
 	var user struct {
 		Username string `json:"username"`
 	}
 	if err := fc.call(ctx, http.MethodGet, gitlabAPI(f.Host)+"/user", gitlabAuth(tok), nil, &user); err != nil {
-		return nil, fmt.Errorf("get the user of the %s token: %w", f.Host, err)
+		return "", fmt.Errorf("get the user of the %s token: %w", f.Host, err)
 	}
 	if user.Username == "" {
-		return nil, errors.New("GitLab returned no username for the token")
+		return "", errors.New("GitLab returned no username for the token")
 	}
+	return user.Username, nil
+}
+
+// gitlabChanges returns the open merge requests of the forge's project
+// that user authored or that have user as reviewer.
+func (fc *Client) gitlabChanges(ctx context.Context, f Forge, tok *Token, user string) ([]Change, error) {
+	authored, err := fc.gitlabMergeRequests(ctx, f, tok, "author_username", user)
+	if err != nil {
+		return nil, err
+	}
+	reviewing, err := fc.gitlabMergeRequests(ctx, f, tok, "reviewer_username", user)
+	if err != nil {
+		return nil, err
+	}
+	var changes []Change
+	seen := make(map[int]bool)
+	for _, c := range authored {
+		c.Role = Author
+		changes = append(changes, c)
+		seen[c.Number] = true
+	}
+	for _, c := range reviewing {
+		if !seen[c.Number] {
+			c.Role = Reviewer
+			changes = append(changes, c)
+		}
+	}
+	return changes, nil
+}
+
+// gitlabMergeRequests returns the open merge requests of the forge's
+// project whose filter, a parameter of the GitLab merge requests API such
+// as author_username, has the value.
+func (fc *Client) gitlabMergeRequests(ctx context.Context, f Forge, tok *Token, filter, value string) ([]Change, error) {
 	var changes []Change
 	for page := 1; ; page++ {
 		var mrs []gitlabMergeRequest
-		endpoint := fmt.Sprintf("%s/projects/%s/merge_requests?state=opened&reviewer_username=%s&per_page=%d&page=%d",
-			gitlabAPI(f.Host), url.PathEscape(f.Project), url.QueryEscape(user.Username), pageSize, page)
+		endpoint := fmt.Sprintf("%s/projects/%s/merge_requests?state=opened&%s=%s&per_page=%d&page=%d",
+			gitlabAPI(f.Host), url.PathEscape(f.Project), filter, url.QueryEscape(value), pageSize, page)
 		if err := fc.call(ctx, http.MethodGet, endpoint, gitlabAuth(tok), nil, &mrs); err != nil {
 			return nil, fmt.Errorf("list the merge requests of %s: %w", f.Project, err)
 		}

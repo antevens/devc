@@ -107,8 +107,9 @@ type fakeGitlab struct {
 	extra string
 	// scopes are reported for the credential "admin", api when nil.
 	scopes []string
-	// mergeRequests are the merge requests of group/repo, and mrQueries the
-	// queries listing them.
+	// mergeRequests are the merge requests of group/repo, listed by their
+	// author's username and the usernames of their reviewers, and
+	// mrQueries the queries listing them.
 	mergeRequests []map[string]any
 	mrQueries     []url.Values
 }
@@ -140,8 +141,15 @@ func (g *fakeGitlab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		json.NewEncoder(w).Encode(map[string]any{"id": 1, "scopes": scopes, "active": true})
 	case r.Method == http.MethodGet && path == "/api/v4/projects/group%2Frepo/merge_requests" && !admin:
-		g.mrQueries = append(g.mrQueries, r.URL.Query())
-		json.NewEncoder(w).Encode(g.mergeRequests)
+		query := r.URL.Query()
+		g.mrQueries = append(g.mrQueries, query)
+		listed := []map[string]any{}
+		for _, mr := range g.mergeRequests {
+			if mrMatches(mr, query) {
+				listed = append(listed, mr)
+			}
+		}
+		json.NewEncoder(w).Encode(listed)
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/api/v4/projects/group%2Frepo/merge_requests/") && !admin:
 		for _, mr := range g.mergeRequests {
 			if fmt.Sprint(mr["iid"]) == strings.TrimPrefix(path, "/api/v4/projects/group%2Frepo/merge_requests/") {
@@ -216,6 +224,21 @@ func (g *fakeGitlab) requests() ([]map[string]any, []string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.created), slices.Clone(g.revoked)
+}
+
+// mrMatches reports whether the merge request of the fake GitLab matches
+// the author_username and reviewer_username of the query listing it.
+func mrMatches(mr map[string]any, query url.Values) bool {
+	if author := query.Get("author_username"); author != "" {
+		if a, _ := mr["author"].(map[string]any); a["username"] != author {
+			return false
+		}
+	}
+	if reviewer := query.Get("reviewer_username"); reviewer != "" {
+		reviewers, _ := mr["reviewers"].([]map[string]any)
+		return slices.ContainsFunc(reviewers, func(r map[string]any) bool { return r["username"] == reviewer })
+	}
+	return true
 }
 
 // gitlabClient returns a client for group/repo on a fake GitLab, with the
