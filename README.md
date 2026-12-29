@@ -209,7 +209,10 @@ is a hidden entry of your home directory, or inside one, with a copy:
   `~/.gitconfig` and `~/.docker`, are copied as described under
   [Shared files](#shared-files): per-machine Claude state stays on the host,
   and git credential helpers and docker upload credentials are left out.
-- Changes made in the container stay in the container.
+- Changes made in the container stay in the container, apart from those
+  to your Claude and AI configuration, which devc offers to save when a
+  session ends: see
+  [Saving configuration changes](#saving-configuration-changes).
 
 The workspace folder and mounts from outside your home directory stay
 mounted. devc never creates files or directories on the host for a mount:
@@ -252,9 +255,52 @@ mounted, so the container cannot truncate, edit or replace it:
 
 Run devc with `--no-history` to leave the container's shell history alone.
 
-While a devc session runs, changes to `~/.claude` and `~/.ai`
-on the host are copied into the container. Changes made in the container are
-not copied back. Sync errors are logged to `~/.local/state/devc/devc.log`.
+## Saving configuration changes
+
+While a devc session runs, files of `~/.claude` and `~/.ai` that change on
+the host are copied into the container. Files that did not change on the
+host keep the changes made to them in the container. Sync errors are logged
+to `~/.local/state/devc/devc.log`.
+
+When a `devc shell`, `devc claude`, `devc remote` or `devc review` session
+ends, devc compares your Claude and AI configuration in the container with
+the host:
+
+- `~/.claude/settings.json`, `~/.claude/CLAUDE.md` and
+  `~/.claude/keybindings.json`
+- `~/.claude/agents`, `commands`, `hooks`, `output-styles` and `skills`
+- `~/.ai`
+
+It lists the files that differ, then for each shows a diff from the host's
+version to the container's and asks whether to save it on the host, or, for
+a file deleted in the container, whether to remove it from the host. Nothing
+is written without a yes: these files can add hooks and instructions that
+run on the host.
+
+| Answer | Effect |
+| --- | --- |
+| `y` | Save or remove this file |
+| `n`, or Enter | Leave this file as it is on the host |
+| `a` | Save or remove this file and every file after it, without showing their diffs |
+| `d` | Leave this file and every file after it as they are on the host |
+
+Files are offered in order of their path, so `~/.claude/hooks` and
+`~/.claude/settings.json` come before the files of `~/.claude/skills`.
+
+- Saving replaces the file at the end of its symlinks, so dotfiles kept in
+  another directory are updated, and keeps its permissions. New files get
+  the container's permissions without write access for group and others.
+- Control characters and Unicode format characters, such as bidirectional
+  overrides, are shown escaped in file names and contents, so the diff and
+  the questions show exactly what is written.
+- Files over 1 MiB, and entries that are not regular files in the
+  container such as symlinks, are named but not shown or saved.
+- The offer needs a terminal on stdin and stdout, and `diff` on the host.
+- The next session copies the host's files into the container again,
+  replacing changes you did not save. Files that exist only in the
+  container stay, and are offered again.
+- `~/.claude.json`, which holds Claude's state along with its MCP servers,
+  and `~/.gitconfig` are not compared.
 
 ## Claude sessions
 
@@ -551,7 +597,7 @@ make fmt      # gofmt -s -w .
 | `cmd/devc` | Command line entry point and bash completion |
 | `internal/project` | Workspace lifecycle: devcontainer CLI calls, provisioning, sessions and reviews |
 | `internal/container` | Container lookup and file extraction through the docker CLI |
-| `internal/share` | Files copied from the host home directory and the change watcher |
+| `internal/share` | Files copied from the host home directory, the change watcher and saving configuration changed in the container |
 | `internal/claude` | Claude settings overlay and claude command lines |
 | `internal/forge` | GitHub and GitLab detection, CLI installs, per-repository tokens, credential checks, GitHub App registration and pull and merge requests |
 | `internal/clipboard` | OSC 52 filter and host clipboard writes |

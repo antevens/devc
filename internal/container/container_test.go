@@ -120,6 +120,18 @@ func TestBindDestinations(t *testing.T) {
 	}
 }
 
+func TestHeadBuffer(t *testing.T) {
+	b := &headBuffer{max: 5}
+	for _, s := range []string{"abc", "defg", "hij"} {
+		if n, err := b.Write([]byte(s)); n != len(s) || err != nil {
+			t.Errorf("Write(%q) = %d, %v", s, n, err)
+		}
+	}
+	if got := b.buf.String(); got != "abcde" {
+		t.Errorf("kept %q, want %q", got, "abcde")
+	}
+}
+
 func TestExtractRefusesMounts(t *testing.T) {
 	c := &Container{ID: "unused", Home: "/home/vscode", binds: []string{"/home/vscode/.claude.json"}}
 	var buf bytes.Buffer

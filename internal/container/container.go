@@ -256,6 +256,49 @@ func (c *Container) Run(user string, args ...string) ([]byte, error) {
 	return exec.Command("docker", append([]string{"exec", "--user", user, c.ID}, args...)...).CombinedOutput()
 }
 
+// OutputLimit runs a command in the container as user and returns its
+// output. It stops the command and fails when the output is longer than
+// limit bytes.
+func (c *Container) OutputLimit(limit int64, user string, args ...string) ([]byte, error) {
+	cmd := exec.Command("docker", append([]string{"exec", "--user", user, c.ID}, args...)...)
+	stderr := &headBuffer{max: maxStderr}
+	cmd.Stderr = stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	out, readErr := io.ReadAll(io.LimitReader(stdout, limit+1))
+	if int64(len(out)) > limit {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return nil, fmt.Errorf("output longer than %d bytes", limit)
+	}
+	if err := cmd.Wait(); err != nil {
+		return nil, fmt.Errorf("%w: %s", err, bytes.TrimSpace(stderr.buf.Bytes()))
+	}
+	return out, readErr
+}
+
+// maxStderr is the number of bytes of a command's error output OutputLimit
+// keeps.
+const maxStderr = 4096
+
+// headBuffer keeps the first max bytes written to it and discards the rest.
+type headBuffer struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (b *headBuffer) Write(p []byte) (int, error) {
+	if room := b.max - b.buf.Len(); room > 0 {
+		b.buf.Write(p[:min(len(p), room)])
+	}
+	return len(p), nil
+}
+
 // HasCommand reports whether name is on the remote user's login PATH.
 func (c *Container) HasCommand(name string) bool {
 	_, err := c.Output(c.User, "sh", "-lc", `command -v "$1"`, "sh", name)

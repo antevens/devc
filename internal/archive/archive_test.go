@@ -136,3 +136,28 @@ func entries(t *testing.T, a *Archive) map[string]string {
 		got[h.Name] = string(body)
 	}
 }
+
+func TestAddTreeFunc(t *testing.T) {
+	src := t.TempDir()
+	for _, name := range []string{"keep", "drop"} {
+		if err := os.WriteFile(filepath.Join(src, name), []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var seen []string
+	a := New(0, 0)
+	err := a.AddTreeFunc(".ai", src, nil, func(name string, info os.FileInfo) bool {
+		seen = append(seen, name)
+		return info.Name() == "keep"
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{".ai/": "", ".ai/keep": "keep"}
+	if got := entries(t, a); !reflect.DeepEqual(got, want) {
+		t.Errorf("entries = %v, want %v", got, want)
+	}
+	if want := []string{".ai/drop", ".ai/keep"}; !reflect.DeepEqual(seen, want) {
+		t.Errorf("include called for %v, want %v", seen, want)
+	}
+}

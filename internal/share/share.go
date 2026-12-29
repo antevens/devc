@@ -1,6 +1,7 @@
 // Package share copies the user's files from the host home directory into a
-// container and keeps them in sync while a session runs. Copies go one way:
-// changes made in the container are not written back.
+// container and keeps them in sync while a session runs. Copies go one way;
+// changes made in the container to the user's Claude and AI configuration
+// are found by Changes and written to the host by Change.Save.
 package share
 
 import (
@@ -10,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -84,6 +86,21 @@ func Copies(source, target, home, containerHome string) bool {
 	return false
 }
 
+// Copied records the version of each file of the shared trees copied into a
+// container, by its archive name: its path relative to the home directory.
+type Copied map[string]stamp
+
+// stamp identifies a version of a file on the host by its size and
+// modification time.
+type stamp struct {
+	size    int64
+	modTime int64
+}
+
+func stampOf(info fs.FileInfo) stamp {
+	return stamp{size: info.Size(), modTime: info.ModTime().UnixNano()}
+}
+
 // kubeFragment is where the host cluster's kubeconfig is copied in the
 // container, relative to the remote user's home directory, before it is
 // merged into ~/.kube/config.
@@ -92,16 +109,21 @@ const kubeFragment = ".local/state/devc/host.kubeconfig"
 // Sync copies the shared trees and files into the remote user's home
 // directory and merges the kubeconfig of microk8s on the host into
 // ~/.kube/config. Entries the container bind mounts are left out, as copying
-// them would write through to the host. Problems with optional files are
-// written to warnings.
-func Sync(c *container.Container, home string, warnings io.Writer) error {
+// them would write through to the host. Problems with optional files are written to
+// warnings. It returns the versions of the files of the trees it copied.
+func Sync(c *container.Container, home string, warnings io.Writer) (Copied, error) {
+	copied := Copied{}
+	record := func(name string, info fs.FileInfo) bool {
+		copied[name] = stampOf(info)
+		return true
+	}
 	a := archive.New(0, 0)
 	for _, t := range Trees {
 		if mounted(c, t.Name, warnings) {
 			continue
 		}
-		if err := a.AddTree(t.Name, filepath.Join(home, t.Name), t.Skip); err != nil {
-			return err
+		if err := a.AddTreeFunc(t.Name, filepath.Join(home, t.Name), t.Skip, record); err != nil {
+			return nil, err
 		}
 	}
 	for _, name := range files {
@@ -109,7 +131,7 @@ func Sync(c *container.Container, home string, warnings io.Writer) error {
 			continue
 		}
 		if err := a.AddTree(name, filepath.Join(home, name), nil); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if !mounted(c, gitConfigFile, warnings) {
@@ -133,27 +155,48 @@ func Sync(c *container.Container, home string, warnings io.Writer) error {
 		a.AddFile(kubeFragment, kubeconfig, 0o600)
 	}
 	if err := extract(c, a); err != nil {
-		return err
+		return nil, err
 	}
 	if kubeconfig != nil {
 		if err := mergeKubeconfig(c); err != nil {
 			fmt.Fprintf(warnings, "devc: not merging the microk8s kubeconfig: %v\n", err)
 		}
 	}
-	return nil
+	return copied, nil
 }
 
-// SyncTree copies one shared tree into the remote user's home directory,
-// unless the container bind mounts it.
-func SyncTree(c *container.Container, home string, t Tree) error {
+// SyncTree copies the files of one shared tree that changed on the host
+// since copied into the remote user's home directory, unless the container
+// bind mounts the tree, and records them in copied. Files that did not
+// change on the host keep the changes made to them in the container.
+func SyncTree(c *container.Container, home string, t Tree, copied Copied) error {
 	if c.Overlaps(path.Join(c.Home, t.Name)) {
 		return nil
 	}
+	changed := Copied{}
 	a := archive.New(0, 0)
-	if err := a.AddTree(t.Name, filepath.Join(home, t.Name), t.Skip); err != nil {
+	if err := a.AddTreeFunc(t.Name, filepath.Join(home, t.Name), t.Skip, changedSince(copied, changed)); err != nil {
 		return err
 	}
-	return extract(c, a)
+	if err := extract(c, a); err != nil {
+		return err
+	}
+	maps.Copy(copied, changed)
+	return nil
+}
+
+// changedSince returns a filter for Archive.AddTreeFunc that accepts the
+// files whose version differs from the one in copied and records their
+// versions in changed.
+func changedSince(copied, changed Copied) func(string, fs.FileInfo) bool {
+	return func(name string, info fs.FileInfo) bool {
+		s := stampOf(info)
+		if old, ok := copied[name]; ok && old == s {
+			return false
+		}
+		changed[name] = s
+		return true
+	}
 }
 
 // mounted reports whether the home directory entry name overlaps a bind mount

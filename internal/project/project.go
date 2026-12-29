@@ -54,6 +54,8 @@ type Project struct {
 	Sysbox bool
 	home   string
 	forges *forge.Client
+	// copied records the shared files provision copied into the container.
+	copied share.Copied
 }
 
 // New returns the project for the workspace of the current directory: its
@@ -331,9 +333,11 @@ func (p *Project) provision(ctx context.Context, c *container.Container) ([]forg
 	if len(installed) > 0 {
 		fmt.Fprintf(os.Stderr, "devc: installed %s in the container\n", strings.Join(installed, ", "))
 	}
-	if err := share.Sync(c, p.home, os.Stderr); err != nil {
+	copied, err := share.Sync(c, p.home, os.Stderr)
+	if err != nil {
 		return nil, err
 	}
+	p.copied = copied
 	if err := claude.Install(c, p.home); err != nil {
 		warn(err)
 	}
